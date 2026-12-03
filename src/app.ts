@@ -1,6 +1,6 @@
 // Schermen van de app. Bewust zonder framework: één bestand, makkelijk te onderhouden.
 import {
-  computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, parseEuro, euro, euro0, FREQ_LABEL,
+  computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, upcoming, parseEuro, euro, euro0, FREQ_LABEL,
   type State, type Freq, type Expense, type Budget, type Pot, type ExtraIncome, type Category,
 } from './calc.ts';
 import { Session, loadVault, restoreVault, wipe } from './store.ts';
@@ -144,56 +144,123 @@ function header(title: string, extra = '') {
   return `<header class="top"><h1>${title}</h1>${extra}</header>`;
 }
 
-function viewOverzicht(): string {
-  const s = state!, p = computePlan(s), cal = computeCalendar(s, new Date());
-  const [a, b] = s.people;
-  const warn: string[] = [];
-  if (!a.netto && !b.netto) warn.push(`<div class="card info">Vul eerst jullie netto salarissen in bij <b>Inkomsten</b>.</div>`);
-  if (p.shortage) warn.push(`<div class="card danger"><b>Tekort van ${euro(p.shortage)} per maand.</b> De inleg is lager dan wat de lopende nodig heeft. Verlaag budgetten of lasten.</div>`);
-  if (p.surplusOnLopende) warn.push(`<div class="card info">${esc(b.name)} legt ${euro(p.surplusOnLopende)} meer in dan de lopende nodig heeft. Dat blijft als extra buffer op de lopende staan.</div>`);
-  if (p.potShortage) warn.push(`<div class="card warn">De vaste potbedragen zijn ${euro(p.potShortage)} hoger dan er te sparen valt. Niet alle potjes krijgen hun volle bedrag.</div>`);
-  if (cal.startBuffer) warn.push(`<div class="card warn"><b>Aanloop: ${euro0(cal.startBuffer)} eenmalig extra op de lopende.</b> De reservering is nog niet opgebouwd: kwartaal- of jaarposten gaan eerder af, of meegetelde extra inkomsten komen later binnen.</div>`);
-  const days = s.lastBackup ? (Date.now() - Date.parse(s.lastBackup)) / 86400000 : Infinity;
-  if (days > 30) warn.push(`<div class="card warn">${s.lastBackup ? `Laatste back-up ${Math.floor(days)} dagen geleden.` : 'Je hebt nog geen back-up gemaakt.'} <button class="btn small" data-action="export">Nu maken</button></div>`);
-  if (new Date().getMonth() === 11) warn.push(`<div class="card info">December: check of je vaste lasten voor volgend jaar in prijs veranderen.</div>`);
+// ---------- iconen & info ----------
+const ICON = {
+  cal: '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+  wallet: '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M16 12.5h2M3 9h15a3 3 0 0 0 0-0"/><path d="M6 6l9-3 1.5 3"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>',
+};
+const INFO: Record<string, [string, string]> = {
+  aanloop: ['Aanloop naar volgende maand', 'Op basis van het saldo dat je invoert rekent de app uit wat er aan het eind van deze maand nog op de lopende staat: saldo − vaste lasten die deze maand nog afgaan − het resterende budget (naar rato van de dagen) + extra inkomsten die nog binnenkomen.<br><br>Dat wordt vergeleken met de buffer die op de 1e van volgende maand nodig is voor de kwartaal- en jaarposten van het jaar daarna, plus je minimale vrije buffer.<br><br><b>Over?</b> Dan maak jij volgende maand eenmalig minder naar de lopende over en meer naar sparen. <b>Tekort?</b> Dan vul jij eenmalig extra aan. Je partner blijft altijd hetzelfde overmaken.<br><br>Afschrijvingen op de dag van je saldo worden als verwerkt beschouwd.'],
+  donut: ['Vaste lasten per maand', 'Alle actieve terugkerende lasten omgerekend naar een maandbedrag. Een jaarpost van €1.200 telt als €100. Eenmalige lasten tellen niet mee.'],
+  lopende: ['Lopende rekening per maand', 'Wat er elke maand op de lopende nodig is: vaste lasten (gemiddeld) + budgetten. Extra inkomsten die op de lopende binnenkomen en meetellen, gaan daar vanaf. De rest komt uit jullie salarissen.'],
+  komend: ['Komende 30 dagen', 'Afschrijvingen van vaste lasten en extra inkomsten die op de lopende binnenkomen. Budgetten (boodschappen e.d.) staan hier niet in.'],
+  overboekingen: ['Overboekingen', 'Je partner maakt alles na het zakgeld in één keer over naar de lopende. Jij vult de lopende aan tot het nodige bedrag en maakt de rest over naar de spaarrekening. Een saldo-correctie geldt eenmalig voor de komende overboeking.'],
+  kalender: ['Jaarkalender', 'De komende 12 maanden. Staven: afschrijvingen per maand (grijs maandelijks, blauw kwartaal/jaar, oranje eenmalig). De groene lijn is wat er voor kwartaal- en jaarposten op de lopende moet blijven staan. Tik op een maand voor de details.'],
+  extras: ['Extra inkomsten', 'Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.'],
+  sparen: ['Spaarpotjes', 'Vaste potjes krijgen eerst hun bedrag; wat overblijft gaat naar de restpot. De app houdt geen saldo van de potjes bij.'],
+};
+const info = (k: string) => `<button class="i" data-action="info" data-k="${k}" aria-label="Meer info">i</button>`;
+const shortDate = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
 
-  const potName = (id: string) => s.pots.find(x => x.id === id)?.name ?? '';
-  const legend = p.byCategory.map(c => `<li><i class="sw" style="background:${catOf(c.categoryId).color}"></i>${esc(catOf(c.categoryId).name)}<span>${euro(c.amount)}</span></li>`).join('');
-
-  return header('Overzicht', `<button class="icon" data-action="go" data-view="instellingen" aria-label="Instellingen">⚙︎</button>`) + `
-  <p class="muted lead">Wat er elke maand van jullie loon naar welke rekening gaat.</p>
-  ${warn.join('')}
-  <section class="card person">
-    <h2>${esc(a.name)} <span class="muted">· 2 overboekingen</span></h2>
-    <div class="row"><span>→ Lopende rekening</span><b>${euro(p.transfers.topperToLopende)}</b></div>
-    <div class="row"><span>→ Spaarrekening</span><b>${euro(p.transfers.topperToSpaar)}</b></div>
-    <div class="row muted"><span>Zakgeld blijft op eigen rekening</span><span>${euro(Math.min(s.zakgeld, a.netto))}</span></div>
-  </section>
-  <section class="card person">
-    <h2>${esc(b.name)} <span class="muted">· 1 overboeking</span></h2>
-    <div class="row"><span>→ Lopende rekening</span><b>${euro(p.transfers.partnerToLopende)}</b></div>
-    <div class="row muted"><span>Zakgeld blijft op eigen rekening</span><span>${euro(Math.min(s.zakgeld, b.netto))}</span></div>
-  </section>
-  <section class="card">
-    <h2>Lopende rekening</h2>
-    <div class="row"><span>Vaste lasten (gemiddeld)</span><span>${euro(p.fixedMonthly)}</span></div>
-    <div class="row"><span>Budgetten</span><span>${euro(p.budgetMonthly)}</span></div>
-    <div class="row total"><span>Nodig per maand</span><b>${euro(p.needLopende)}</b></div>
-    ${p.extraOnLopende ? `<div class="row"><span>Extra inkomsten op lopende</span><span>− ${euro(p.needLopende - p.needFromSalaries)}</span></div>
-    <div class="row total"><span>Uit salarissen</span><b>${euro(p.needFromSalaries)}</b></div>` : ''}
-    <div class="row muted"><span>Hoogste reservering jaarposten</span><span>${euro0(cal.peak)}</span></div>
-  </section>
-  <section class="card">
-    <h2>Vaste lasten per categorie</h2>
-    ${p.byCategory.length ? `<div class="donutwrap">${donut(p.byCategory.map(c => ({ value: c.amount, color: catOf(c.categoryId).color })), euro0(p.fixedMonthly))}</div>
-    <ul class="legendlist">${legend}</ul>` : `<p class="muted">Nog geen vaste lasten. Voeg ze toe bij <b>Lasten</b>.</p>`}
-  </section>
-  <section class="card">
-    <h2>Spaarpotjes deze maand</h2>
-    ${p.potAllocation.map(x => `<div class="row"><span>${esc(potName(x.potId))}</span><span>${euro(x.amount)}</span></div>`).join('')}
-    <div class="row total"><span>Totaal sparen</span><b>${euro(p.spaarTotal)}</b></div>
+function heroCard(p: ReturnType<typeof computePlan>): string {
+  const r = p.runway, s = state!;
+  let cls = 'blue', icon = ICON.wallet, big = 'Vul het saldo van je lopende in', sub = 'Dan zie je of er genoeg staat voor ' + r.nextMonth + '.';
+  let bar = '';
+  if (r.hasSaldo && !r.applies) {
+    cls = 'orange'; icon = ICON.warn; big = 'Je saldo is verouderd';
+    sub = `Ingevoerd op ${fmtDate(s.saldo!.date)}. Werk het bij voor een actuele aanloop.`;
+  } else if (r.applies) {
+    const pct = r.requiredBuffer > 0 ? Math.max(0, Math.min(100, (r.expectedEnd / r.requiredBuffer) * 100)) : 100;
+    bar = `<div class="hbar"><i style="width:${pct}%"></i></div>
+      <div class="hrow"><span>Verwacht eind maand <b>${euro0(r.expectedEnd)}</b></span><span>Nodig <b>${euro0(r.requiredBuffer)}</b></span></div>`;
+    if (r.diff >= 0) { cls = 'green'; icon = ICON.cal; big = `${euro0(r.diff)} over op 1 ${r.nextMonth}`; sub = r.diff > 0 ? 'Gaat eenmalig extra naar sparen.' : 'Precies genoeg.'; }
+    else { cls = 'orange'; icon = ICON.warn; big = `Nog ${euro0(-r.diff)} nodig voor 1 ${r.nextMonth}`; sub = `${esc(s.people[0].name)} vult eenmalig extra aan.`; }
+  }
+  return `<section class="hero ${cls}">
+    ${info('aanloop')}
+    <div class="hicon">${icon}</div>
+    <div class="hlabel">Aanloop naar ${r.nextMonth}</div>
+    <div class="hbig">${big}</div>
+    <div class="hsub">${sub}</div>
+    ${bar}
+    <button class="hbtn" data-action="edit-saldo">${r.hasSaldo ? 'Saldo bijwerken' : 'Saldo invoeren'}</button>
   </section>`;
 }
+
+function viewOverzicht(): string {
+  const s = state!, p = computePlan(s), [a, b] = s.people;
+  const chips: string[] = [];
+  if (!a.netto && !b.netto) chips.push(`<button class="chip info" data-action="go" data-view="inkomsten">Vul jullie salarissen in ›</button>`);
+  if (p.shortage) chips.push(`<div class="chip danger">Tekort ${euro0(p.shortage)} per maand</div>`);
+  if (p.potShortage) chips.push(`<div class="chip warn">Potjes ${euro0(p.potShortage)} te hoog</div>`);
+  const days = s.lastBackup ? (Date.now() - Date.parse(s.lastBackup)) / 86400000 : Infinity;
+  if (days > 30) chips.push(`<button class="chip warn" data-action="export">${s.lastBackup ? 'Back-up verouderd' : 'Nog geen back-up'} · nu maken</button>`);
+  if (new Date().getMonth() === 11) chips.push(`<div class="chip info">December: prijzen volgend jaar checken</div>`);
+
+  const legend = p.byCategory.map(c => `<li><i class="sw" style="background:${catOf(c.categoryId).color}"></i><span class="grow">${esc(catOf(c.categoryId).name)}</span><b>${euro0(c.amount)}</b></li>`).join('');
+
+  // Lopende: gestapelde balk
+  const extra = p.needLopende - p.needFromSalaries;
+  const tot = Math.max(1, p.fixedMonthly + p.budgetMonthly);
+  const seg = (v: number, c: string) => v > 0 ? `<i style="width:${(v / tot) * 100}%;background:${c}"></i>` : '';
+
+  const up = upcoming(s, new Date(), 30).slice(0, 8);
+  const potName = (id: string) => s.pots.find(x => x.id === id)?.name ?? '';
+  const maxPot = Math.max(1, ...p.potAllocation.map(x => x.amount));
+  const corr = p.saldoCorrection;
+
+  return `<header class="dash">
+    <div class="brand">€</div>
+    <button class="stat" data-action="edit-saldo"><small>Lopende ›</small><b>${s.saldo ? euro0(s.saldo.amount) : '—'}</b></button>
+    <div class="stat"><small>Sparen p/m</small><b>${euro0(p.spaarTotal)}</b></div>
+    <button class="icon" data-action="go" data-view="instellingen" aria-label="Instellingen">⚙︎</button>
+  </header>
+  ${heroCard(p)}
+  ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
+
+  <section class="card">
+    <h2>Vaste lasten per maand ${info('donut')}</h2>
+    ${p.byCategory.length ? `<div class="donutwrap">${donut(p.byCategory.map(c => ({ value: c.amount, color: catOf(c.categoryId).color })), euro0(p.fixedMonthly))}</div>
+    <ul class="legendlist">${legend}</ul>` : `<button class="empty" data-action="go" data-view="lasten">+ Voeg je eerste vaste last toe</button>`}
+  </section>
+
+  <section class="card">
+    <h2>Lopende per maand ${info('lopende')}<span class="right"><b>${euro0(p.needLopende)}</b></span></h2>
+    <div class="stack">${seg(p.fixedMonthly, 'var(--c1)')}${seg(p.budgetMonthly, 'var(--c2)')}</div>
+    <div class="legend"><span><i class="sw" style="background:var(--c1)"></i>Vaste lasten ${euro0(p.fixedMonthly)}</span><span><i class="sw" style="background:var(--c2)"></i>Budgetten ${euro0(p.budgetMonthly)}</span>
+    ${extra ? `<span><i class="sw" style="background:var(--ok)"></i>Extra inkomsten −${euro0(extra)}</span>` : ''}</div>
+  </section>
+
+  <section class="card">
+    <h2>Komende 30 dagen ${info('komend')}</h2>
+    ${up.length ? up.map(u => `<div class="bill ${u.income ? 'in' : ''}">
+      <div class="dbadge"><b>${new Date(u.date + 'T12:00:00').getDate()}</b><small>${shortDate(u.date).split(' ')[1]}</small></div>
+      <span class="grow">${esc(u.name)}${u.once ? ' <small class="tag">eenmalig</small>' : ''}</span>
+      <b>${u.income ? '+ ' : ''}${euro(u.amount)}</b></div>`).join('') : '<p class="muted small">Niets in de komende 30 dagen.</p>'}
+  </section>
+
+  <section class="card">
+    <h2>Overboekingen ${r_label()} ${info('overboekingen')}</h2>
+    <div class="tf">
+      <div class="who"><span class="av">${esc(a.name.slice(0, 1))}</span>${esc(a.name)}</div>
+      <div class="flow"><span>→ Lopende</span><b>${euro(p.transfers.topperToLopende)}</b></div>
+      ${corr ? `<div class="flow corr"><span>waarvan saldo-correctie</span><span>${corr > 0 ? '+' : '−'} ${euro(Math.abs(corr))}</span></div>` : ''}
+      <div class="flow"><span>→ Spaar</span><b>${euro(p.transfers.topperToSpaar)}</b></div>
+    </div>
+    <div class="tf">
+      <div class="who"><span class="av b">${esc(b.name.slice(0, 1))}</span>${esc(b.name)}</div>
+      <div class="flow"><span>→ Lopende</span><b>${euro(p.transfers.partnerToLopende)}</b></div>
+    </div>
+    <p class="muted small">Zakgeld ${euro0(s.zakgeld)} p.p. blijft op eigen rekening${p.surplusOnLopende ? ` · ${esc(b.name)} legt ${euro0(p.surplusOnLopende)} extra in` : ''}.</p>
+  </section>
+
+  <section class="card">
+    <h2>Spaarpotjes ${info('sparen')}<span class="right"><b>${euro0(p.spaarTotal)}</b></span></h2>
+    ${p.potAllocation.map(x => `<div class="pbar"><div class="prow"><span>${esc(potName(x.potId))}</span><b>${euro0(x.amount)}</b></div><div class="track"><i style="width:${(x.amount / maxPot) * 100}%"></i></div></div>`).join('')}
+  </section>`;
+}
+const r_label = () => `<small class="muted">volgende maand</small>`;
 
 function viewLasten(): string {
   const s = state!;
@@ -202,13 +269,12 @@ function viewLasten(): string {
   if (lastenTab === 'budget') {
     const total = s.budgets.reduce((t, b) => t + b.amount, 0);
     return header('Lasten') + seg + `
-    <p class="muted lead">Maandbudget voor variabele uitgaven op de lopende rekening.</p>
     <section class="card list">
       ${s.budgets.map(b => `<button class="item" data-action="edit-budget" data-id="${b.id}">
         <i class="dot" style="background:${b.color}"></i><span class="grow">${esc(b.name)}</span><b>${euro(b.amount)}</b></button>`).join('')}
       <div class="row total"><span>Totaal per maand</span><b>${euro(total)}</b></div>
     </section>
-    <button class="btn primary wide" data-action="edit-budget">+ Budget toevoegen</button>`;
+    <button class="fab" data-action="edit-budget" aria-label="Budget toevoegen">+</button>`;
   }
   const recurring = s.expenses.filter(e => e.freq !== 'once');
   const once = s.expenses.filter(e => e.freq === 'once');
@@ -221,10 +287,10 @@ function viewLasten(): string {
   }).join('');
   const orphans = recurring.filter(e => !s.categories.some(c => c.id === e.categoryId));
   return header('Lasten') + seg + `
-    ${groups || '<p class="muted lead">Nog geen vaste lasten.</p>'}
+    ${groups || '<button class="empty" data-action="edit-expense">+ Voeg je eerste vaste last toe</button>'}
     ${orphans.length ? `<section class="card list"><h2>Zonder categorie</h2>${orphans.map(itemRow).join('')}</section>` : ''}
     ${once.length ? `<section class="card list"><h2>Eenmalig <span class="muted right">buiten begroting</span></h2>${once.map(itemRow).join('')}</section>` : ''}
-    <button class="btn primary wide" data-action="edit-expense">+ Vaste last toevoegen</button>`;
+    <button class="fab" data-action="edit-expense" aria-label="Vaste last toevoegen">+</button>`;
 }
 
 function itemRow(e: Expense): string {
@@ -245,11 +311,10 @@ function viewInkomsten(): string {
     <button class="item" data-action="edit-zakgeld"><span class="grow">Zakgeld per persoon<small>Blijft op ieders eigen rekening</small></span><b>${euro(s.zakgeld)}</b></button>
   </section>
   <section class="card list">
-    <h2>Extra inkomsten</h2>
-    <p class="muted small">Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.</p>
+    <h2>Extra inkomsten ${info('extras')}</h2>
     ${extras.map(x => `<button class="item" data-action="edit-extra" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${FREQ_LABEL[x.freq]} · ${fmtDate(x.date)} · ${destLabel(x, potName)}</small></span><b>${euro(x.amount)}</b></button>`).join('') || '<p class="muted">Nog niets toegevoegd.</p>'}
   </section>
-  <button class="btn primary wide" data-action="edit-extra">+ Extra inkomst toevoegen</button>`;
+  <button class="fab" data-action="edit-extra" aria-label="Extra inkomst toevoegen">+</button>`;
 }
 
 function destLabel(x: ExtraIncome, potName: (id: string) => string): string {
@@ -260,21 +325,21 @@ function destLabel(x: ExtraIncome, potName: (id: string) => string): string {
 function viewSparen(): string {
   const s = state!, p = computePlan(s);
   const alloc = (id: string) => p.potAllocation.find(x => x.potId === id)?.amount ?? 0;
-  return header('Sparen') + `
-  <p class="muted lead">Wat er overblijft gaat naar de spaarrekening. Vaste potjes krijgen eerst hun bedrag; de rest gaat naar de restpot.</p>
+  return header('Sparen', info('sparen')) + `
   <section class="card list">
     ${s.pots.map(x => `<button class="item" data-action="edit-pot" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${x.isRest ? 'Restpot' : `Vast ${euro(x.monthly)} p/m`}${x.goal ? ` · doel ${euro0(x.goal)}` : ''}</small></span><b>${euro(alloc(x.id))}</b></button>`).join('')}
     <div class="row total"><span>Totaal deze maand</span><b>${euro(p.spaarTotal)}</b></div>
   </section>
-  <button class="btn primary wide" data-action="edit-pot">+ Spaarpotje toevoegen</button>`;
+  <button class="fab" data-action="edit-pot" aria-label="Spaarpotje toevoegen">+</button>`;
 }
 
 function viewKalender(): string {
   const cal = computeCalendar(state!, new Date());
-  return header('Jaarkalender') + `
-  <p class="muted lead">Komende 12 maanden. De lijn is wat er voor kwartaal- en jaarposten op de lopende moet blijven staan.</p>
+  return header('Jaarkalender', info('kalender')) + `
   <section class="card">${calendarChart()}
-    <div class="row"><span>Eenmalige aanloop</span><b>${euro0(cal.startBuffer)}</b></div>
+    ${(() => { const r = computePlan(state!).runway; return r.applies
+      ? `<div class="row"><span>Aanloop o.b.v. saldo</span><b>${r.diff >= 0 ? 'geen' : euro0(-r.diff)}</b></div>`
+      : `<div class="row"><span>Eenmalige aanloop (zonder saldo)</span><b>${euro0(cal.startBuffer)}</b></div>`; })()}
     <div class="row"><span>Hoogste reservering</span><b>${euro0(cal.peak)}</b></div>
   </section>
   ${cal.months.map(m => `<details class="card month"><summary><span class="grow">${m.label}</span>
@@ -290,6 +355,11 @@ function viewInstellingen(): string {
   <section class="card list">
     <h2>Personen</h2>
     ${s.people.map((p, i) => `<button class="item" data-action="edit-person" data-id="${i}"><span class="grow">${esc(p.name)}<small>${i === 0 ? 'Vult de lopende aan (2 overboekingen)' : 'Eén overboeking naar de lopende'}</small></span><span class="chev">›</span></button>`).join('')}
+  </section>
+  <section class="card list">
+    <h2>Lopende rekening</h2>
+    <button class="item" data-action="edit-saldo"><span class="grow">Saldo<small>${s.saldo ? `${euro(s.saldo.amount)} op ${fmtDate(s.saldo.date)}` : 'Nog niet ingevoerd'}</small></span><span class="chev">›</span></button>
+    <button class="item" data-action="edit-minbuffer"><span class="grow">Minimale vrije buffer<small>Blijft altijd extra op de lopende staan</small></span><b>${euro0(s.minBuffer ?? 0)}</b></button>
   </section>
   <section class="card list">
     <h2>Categorieën vaste lasten</h2>
@@ -457,6 +527,31 @@ function editZakgeld() {
     v => { s.zakgeld = money(v.z, 'Zakgeld'); });
 }
 
+function editSaldo() {
+  const s = state!;
+  openSheet('Saldo lopende rekening', [
+    { k: 'amount', label: 'Huidig saldo (€)', type: 'euro', value: s.saldo ? centsToInput(s.saldo.amount) : '', help: 'Zoals in je bank-app. Negatief? Zet er een min voor.' },
+    { k: 'date', label: 'Datum van dit saldo', type: 'date', value: today() },
+  ], v => {
+    const amount = parseEuro(v.amount || '');
+    if (Number.isNaN(amount)) return 'Vul een geldig bedrag in.';
+    s.saldo = { amount, date: v.date || today() };
+  }, s.saldo ? () => { delete s.saldo; } : undefined, 'Saldo wissen');
+}
+
+function editMinBuffer() {
+  const s = state!;
+  openSheet('Minimale vrije buffer', [{ k: 'b', label: 'Bedrag (€)', type: 'euro', value: centsToInput(s.minBuffer ?? 0), help: 'Komt bovenop de reservering voor kwartaal- en jaarposten in de aanloopberekening.' }],
+    v => { s.minBuffer = money(v.b, 'Buffer'); });
+}
+
+function openInfo(k: string) {
+  const [title, body] = INFO[k] ?? ['Info', ''];
+  sheetEl.innerHTML = `<div class="backdrop" data-action="close"></div>
+  <div class="sheet-body info-sheet"><div class="sheet-head"><span></span><h2>${title}</h2><button type="button" class="btn link strong" data-action="close">Sluit</button></div><p>${body}</p></div>`;
+  sheetEl.classList.add('open');
+}
+
 function editCat(id?: string) {
   const s = state!, c = s.categories.find(x => x.id === id);
   openSheet(c ? 'Categorie' : 'Nieuwe categorie', [
@@ -532,6 +627,9 @@ document.addEventListener('click', async ev => {
     case 'edit-extra': editExtra(id); break;
     case 'edit-person': editPerson(Number(id)); break;
     case 'edit-zakgeld': editZakgeld(); break;
+    case 'edit-saldo': editSaldo(); break;
+    case 'edit-minbuffer': editMinBuffer(); break;
+    case 'info': openInfo(t.dataset.k!); break;
     case 'edit-cat': editCat(id); break;
     case 'change-pin': changePin(); break;
     case 'close': closeSheet(); break;

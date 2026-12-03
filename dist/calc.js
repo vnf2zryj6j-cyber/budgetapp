@@ -24,7 +24,7 @@ export function monthlyEquivalent(amount, freq) {
     }
 }
 const ceilEuro = (cents) => Math.ceil(cents / 100 - 1e-9) * 100;
-export function computePlan(s) {
+export function computePlan(s, today = new Date()) {
     const active = s.expenses.filter(e => e.active && e.freq !== 'once');
     const fixedMonthly = active.reduce((t, e) => t + monthlyEquivalent(e.amount, e.freq), 0);
     const budgetMonthly = s.budgets.reduce((t, b) => t + b.amount, 0);
@@ -38,7 +38,12 @@ export function computePlan(s) {
         Math.max(0, s.people[1].netto - s.zakgeld),
     ];
     const partnerToLopende = inleg[1];
-    let topperToLopende = Math.max(0, needFromSalaries - partnerToLopende);
+    const base = Math.max(0, needFromSalaries - partnerToLopende);
+    // Saldo-correctie: staat er (verwacht) meer of minder op de lopende dan de buffer die nodig is,
+    // dan past Coen zijn overboeking naar de lopende eenmalig aan. Partner blijft altijd gelijk.
+    const runway = computeRunway(s, today);
+    let topperToLopende = runway.applies ? Math.max(0, needFromSalaries - partnerToLopende - runway.diff) : base;
+    const saldoCorrection = topperToLopende - base;
     let topperToSpaar = inleg[0] - topperToLopende;
     let shortage = 0;
     if (topperToSpaar < 0) {
@@ -72,7 +77,7 @@ export function computePlan(s) {
     return {
         fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
         transfers: { topperToLopende, topperToSpaar, partnerToLopende },
-        spaarTotal, shortage, surplusOnLopende, potAllocation, potShortage, byCategory,
+        spaarTotal, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, byCategory,
     };
 }
 // ---------- Jaarkalender ----------
@@ -87,37 +92,27 @@ function addMonths(d, n) {
     return r;
 }
 const monthKey = (d) => d.getUTCFullYear() * 12 + d.getUTCMonth();
-/** Alle afschrijvingsmomenten (maand-index) van een post binnen [fromKey, toKey]. */
-export function occurrences(e, fromKey, toKey) {
+/** Alle data waarop een post afgaat/binnenkomt, binnen [from, to] (inclusief, UTC-dagen). */
+export function occurrenceDates(e, from, to) {
     const start = parseDate(e.startDate);
     const out = [];
-    if (e.freq === 'once') {
-        const k = monthKey(start);
-        if (k >= fromKey && k <= toKey)
-            out.push(k);
-        return out;
-    }
+    if (e.freq === 'once')
+        return start >= from && start <= to ? [start] : [];
     const stepDays = e.freq === 'week' ? 7 : e.freq === '4week' ? 28 : 0;
-    const stepMonths = { month: 1, quarter: 3, halfyear: 6, year: 12 };
+    const stepMonths = { month: 1, quarter: 3, halfyear: 6, year: 12 }[e.freq] ?? 1;
     let d = start;
-    let i = 0;
-    // Spring vooruit tot vlak voor het venster (posten met een startdatum in het verleden).
-    while (monthKey(d) < fromKey && i < 10000) {
-        d = stepDays ? new Date(d.getTime() + stepDays * 86400000) : addMonths(start, stepMonths[e.freq] * ++i);
-        if (stepDays)
-            i++;
-    }
-    while (monthKey(d) <= toKey && i < 20000) {
-        if (monthKey(d) >= fromKey)
-            out.push(monthKey(d));
-        if (stepDays) {
-            d = new Date(d.getTime() + stepDays * 86400000);
-            i++;
-        }
-        else
-            d = addMonths(start, stepMonths[e.freq] * ++i);
+    for (let i = 1; d <= to && i < 50000; i++) {
+        if (d >= from)
+            out.push(d);
+        d = stepDays ? new Date(start.getTime() + stepDays * i * 86400000) : addMonths(start, stepMonths * i);
     }
     return out;
+}
+/** Alle afschrijvingsmomenten (maand-index) van een post binnen [fromKey, toKey]. */
+export function occurrences(e, fromKey, toKey) {
+    const from = new Date(Date.UTC(Math.floor(fromKey / 12), fromKey % 12, 1));
+    const to = new Date(Date.UTC(Math.floor(toKey / 12), (toKey % 12) + 1, 0));
+    return occurrenceDates(e, from, to).map(monthKey);
 }
 const MONTHS = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
 /**
@@ -177,6 +172,63 @@ export function computeCalendar(s, from) {
     let peak = 0;
     months.forEach((m, i) => { m.reservation = raw[i] + startBuffer; peak = Math.max(peak, m.reservation); });
     return { months, startBuffer, peak: ceilEuro(peak) };
+}
+const MONTH_FULL = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
+const utcDay = (d) => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+/**
+ * Wat er aan het eind van deze maand op de lopende staat, en wat er nodig is als buffer
+ * voor de kwartaal- en jaarposten van de 12 maanden daarna (+ de minimale vrije buffer).
+ * Overboekingen voor volgende maand zitten hier niet in: die vullen de maandlasten aan.
+ */
+export function computeRunway(s, now = new Date()) {
+    const today = utcDay(now);
+    const y = today.getUTCFullYear(), m = today.getUTCMonth();
+    const endOfMonth = new Date(Date.UTC(y, m + 1, 0));
+    const daysInMonth = endOfMonth.getUTCDate();
+    const saldoDate = s.saldo ? parseDate(s.saldo.date) : null;
+    const applies = !!saldoDate && saldoDate.getUTCFullYear() === y && saldoDate.getUTCMonth() === m && saldoDate <= today;
+    const ref = applies ? saldoDate : today;
+    const after = new Date(ref.getTime() + 86400000); // afschrijvingen op de saldodag zijn al verwerkt
+    let remainingCharges = 0;
+    for (const e of s.expenses) {
+        if (!e.active || e.freq === 'once')
+            continue;
+        remainingCharges += occurrenceDates(e, after, endOfMonth).length * e.amount;
+    }
+    let incoming = 0;
+    for (const x of s.extras) {
+        if (x.destination !== 'lopende')
+            continue;
+        incoming += occurrenceDates({ startDate: x.date, freq: x.freq }, after, endOfMonth).length * x.amount;
+    }
+    const daysLeft = daysInMonth - ref.getUTCDate();
+    const budgetMonthly = s.budgets.reduce((t, b) => t + b.amount, 0);
+    const remainingBudget = Math.round((budgetMonthly * daysLeft) / daysInMonth);
+    const saldo = s.saldo?.amount ?? 0;
+    const expectedEnd = saldo - remainingCharges - remainingBudget + incoming;
+    const next = new Date(Date.UTC(y, m + 1, 1));
+    const requiredBuffer = computeCalendar(s, next).startBuffer + (s.minBuffer ?? 0);
+    const rawDiff = expectedEnd - requiredBuffer;
+    const diff = rawDiff >= 0 ? Math.floor(rawDiff / 100) * 100 : -ceilEuro(-rawDiff);
+    return {
+        hasSaldo: !!s.saldo, applies, refDate: ref.toISOString().slice(0, 10), saldo,
+        remainingCharges, remainingBudget, incoming, expectedEnd, requiredBuffer, diff,
+        nextMonth: MONTH_FULL[next.getUTCMonth()], daysLeft,
+    };
+}
+/** Komende afschrijvingen en inkomsten op de lopende in de komende `days` dagen. */
+export function upcoming(s, now = new Date(), days = 30) {
+    const from = utcDay(now), to = new Date(from.getTime() + days * 86400000);
+    const out = [];
+    for (const e of s.expenses.filter(x => x.active)) {
+        for (const d of occurrenceDates(e, from, to))
+            out.push({ date: d.toISOString().slice(0, 10), name: e.name, amount: e.amount, income: false, once: e.freq === 'once', categoryId: e.categoryId });
+    }
+    for (const x of s.extras.filter(x => x.destination === 'lopende')) {
+        for (const d of occurrenceDates({ startDate: x.date, freq: x.freq }, from, to))
+            out.push({ date: d.toISOString().slice(0, 10), name: x.name, amount: x.amount, income: true, once: x.freq === 'once' });
+    }
+    return out.sort((a, b) => a.date.localeCompare(b.date) || b.amount - a.amount);
 }
 // ---------- Hulpfuncties ----------
 /** "1.234,56" / "1234.56" / "€ 12" → centen. Ongeldig → NaN. */
