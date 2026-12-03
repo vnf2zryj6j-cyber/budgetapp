@@ -21,7 +21,7 @@ export interface Expense {
   categoryId: string; note?: string; active: boolean;
 }
 export interface Budget { id: string; name: string; amount: number; color: string }
-export interface Pot { id: string; name: string; monthly: number; isRest: boolean; goal?: number }
+export interface Pot { id: string; name: string; monthly: number; isRest: boolean }
 export interface ExtraIncome {
   id: string; name: string; amount: number; freq: Freq;
   date: string; potId: string; note?: string;
@@ -76,7 +76,8 @@ export interface Plan {
     topperToSpaar: number;   // jij: rest naar spaar
     partnerToLopende: number;// partner: alles na zakgeld
   };
-  spaarTotal: number;
+  spaarTotal: number;        // wat er deze keer echt naar spaar gaat (incl. saldo-correctie)
+  spaarStructural: number;   // normaal maandbedrag naar spaar (zonder eenmalige correctie)
   shortage: number;          // tekort op de lopende (0 = geen)
   saldoCorrection: number;   // eenmalige correctie op Coens overboeking naar lopende o.b.v. saldo (+ = meer)
   runway: Runway;
@@ -117,18 +118,21 @@ export function computePlan(s: State, today: Date = new Date()): Plan {
   }
   const surplusOnLopende = Math.max(0, partnerToLopende - needFromSalaries);
   const spaarTotal = topperToSpaar;
+  // Potjes verdelen we over het normale maandbedrag: een eenmalige saldo-correctie
+  // verandert de afspraken per potje niet (die wordt apart getoond).
+  const spaarStructural = Math.max(0, inleg[0] - Math.min(base, inleg[0]));
 
   // Spaarpotjes: eerst vaste bedragen, rest naar de restpot.
   const fixedPots = s.pots.filter(p => !p.isRest);
   const fixedSum = fixedPots.reduce((t, p) => t + p.monthly, 0);
-  let available = spaarTotal;
+  let available = spaarStructural;
   const potAllocation: { potId: string; amount: number }[] = [];
   for (const p of fixedPots) {
     const amt = Math.min(p.monthly, Math.max(0, available));
     potAllocation.push({ potId: p.id, amount: amt });
     available -= amt;
   }
-  const potShortage = Math.max(0, fixedSum - spaarTotal);
+  const potShortage = Math.max(0, fixedSum - spaarStructural);
   const rest = s.pots.find(p => p.isRest);
   if (rest) potAllocation.push({ potId: rest.id, amount: Math.max(0, available) });
 
@@ -143,7 +147,7 @@ export function computePlan(s: State, today: Date = new Date()): Plan {
   return {
     fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
     transfers: { topperToLopende, topperToSpaar, partnerToLopende },
-    spaarTotal, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, byCategory,
+    spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, byCategory,
   };
 }
 

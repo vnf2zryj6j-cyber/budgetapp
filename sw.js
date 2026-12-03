@@ -1,6 +1,6 @@
 // Service worker: bewaart de app-bestanden zodat hij offline werkt.
 // Verhoog VERSION bij elke nieuwe versie, dan haalt de telefoon de update op.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const FILES = ['./', 'index.html', 'styles.css', 'manifest.webmanifest',
   'dist/app.js', 'dist/calc.js', 'dist/store.js', 'dist/defaults.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];

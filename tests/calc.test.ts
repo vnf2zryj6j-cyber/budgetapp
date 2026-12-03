@@ -166,6 +166,14 @@ test('Overschot groter dan de overboeking: Coen maakt dan niets naar de lopende 
   assert.equal(p.transfers.topperToSpaar, 305000);
 });
 
+test('Spaarpotjes blijven gelijk bij een saldo-correctie', () => {
+  const normaal = computePlan(withSaldo(100000, '2026-10-01'), dec15); // verouderd saldo → geen correctie
+  const krap = computePlan(withSaldo(10000, '2026-12-15'), dec15);
+  assert.notEqual(krap.saldoCorrection, 0);
+  assert.deepEqual(krap.potAllocation, normaal.potAllocation);
+  assert.equal(krap.spaarStructural, normaal.spaarStructural);
+});
+
 test('Minimale buffer wordt gerespecteerd', () => {
   const s = withSaldo(300000, '2026-12-15');
   s.minBuffer = 50000;

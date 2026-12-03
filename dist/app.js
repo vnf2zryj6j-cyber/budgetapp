@@ -176,7 +176,7 @@ const INFO = {
     overboekingen: ['Overboekingen', 'Je partner maakt alles na het zakgeld in één keer over naar de lopende. Jij vult de lopende aan tot het nodige bedrag en maakt de rest over naar de spaarrekening. Een saldo-correctie geldt eenmalig voor de komende overboeking.'],
     kalender: ['Jaarkalender', 'De komende 12 maanden. Staven: afschrijvingen per maand (grijs maandelijks, blauw kwartaal/jaar, oranje eenmalig). De groene lijn is wat er voor kwartaal- en jaarposten op de lopende moet blijven staan. Tik op een maand voor de details.'],
     extras: ['Extra inkomsten', 'Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.'],
-    sparen: ['Spaarpotjes', 'Vaste potjes krijgen eerst hun bedrag; wat overblijft gaat naar de restpot. De app houdt geen saldo van de potjes bij.'],
+    sparen: ['Spaarpotjes', 'Het normale maandbedrag naar sparen, verdeeld over de potjes: vaste potjes krijgen eerst hun bedrag, wat overblijft gaat naar de restpot. Een eenmalige saldo-correctie (meer of minder naar de lopende) verandert de potjes niet; die verreken je met de restpot. De app houdt geen saldo van de potjes bij.'],
 };
 const info = (k) => `<button class="i" data-action="info" data-k="${k}" aria-label="Meer info">i</button>`;
 const shortDate = (d) => new Date(d + 'T12:00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
@@ -248,7 +248,7 @@ function viewOverzicht() {
     return `<header class="dash">
     <div class="brand">€</div>
     <button class="stat" data-action="edit-saldo"><small>Lopende ›</small><b>${s.saldo ? euro0(s.saldo.amount) : '—'}</b></button>
-    <div class="stat"><small>Sparen p/m</small><b>${euro0(p.spaarTotal)}</b></div>
+    <div class="stat"><small>Sparen p/m</small><b>${euro0(p.spaarStructural)}</b></div>
     <button class="icon" data-action="go" data-view="instellingen" aria-label="Instellingen">⚙︎</button>
   </header>
   ${heroCard(p)}
@@ -291,7 +291,8 @@ function viewOverzicht() {
   </section>
 
   <section class="card">
-    <h2>Spaarpotjes ${info('sparen')}<span class="right"><b>${euro0(p.spaarTotal)}</b></span></h2>
+    <h2>Spaarpotjes ${info('sparen')}<span class="right"><b>${euro0(p.spaarStructural)}</b></span></h2>
+    ${p.saldoCorrection ? `<p class="muted small">Volgende overboeking eenmalig ${p.saldoCorrection > 0 ? '−' : '+'} ${euro0(Math.abs(p.saldoCorrection))} door saldo-correctie (verrekenen met de restpot).</p>` : ''}
     ${p.potAllocation.map(x => `<div class="pbar"><div class="prow"><span>${esc(potName(x.potId))}</span><b>${euro0(x.amount)}</b></div><div class="track"><i style="width:${(x.amount / maxPot) * 100}%"></i></div></div>`).join('')}
   </section>`;
 }
@@ -376,8 +377,9 @@ function viewSparen() {
     const alloc = (id) => p.potAllocation.find(x => x.potId === id)?.amount ?? 0;
     return header('Sparen', info('sparen')) + `
   <section class="card list">
-    ${s.pots.map(x => `<button class="item" data-action="edit-pot" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${x.isRest ? 'Restpot' : `Vast ${euro(x.monthly)} p/m`}${x.goal ? ` · doel ${euro0(x.goal)}` : ''}</small></span><b>${euro(alloc(x.id))}</b></button>`).join('')}
-    <div class="row total"><span>Totaal deze maand</span><b>${euro(p.spaarTotal)}</b></div>
+    ${s.pots.map(x => `<button class="item" data-action="edit-pot" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${x.isRest ? 'Restpot' : `Vast ${euro(x.monthly)} p/m`}</small></span><b>${euro(alloc(x.id))}</b></button>`).join('')}
+    <div class="row total"><span>Totaal per maand</span><b>${euro(p.spaarStructural)}</b></div>
+    ${p.saldoCorrection ? `<div class="row muted"><span>Eenmalige saldo-correctie volgende overboeking</span><span>${p.saldoCorrection > 0 ? '−' : '+'} ${euro(Math.abs(p.saldoCorrection))}</span></div>` : ''}
   </section>
   <button class="fab" data-action="edit-pot" aria-label="Spaarpotje toevoegen">+</button>`;
 }
@@ -513,10 +515,9 @@ function editPot(id) {
         { k: 'name', label: 'Naam', type: 'text', value: p?.name ?? '', required: true },
         { k: 'isRest', label: 'Dit is de restpot (krijgt wat overblijft)', type: 'check', value: p?.isRest ?? false },
         { k: 'monthly', label: 'Vast bedrag per maand (€)', type: 'euro', value: p ? centsToInput(p.monthly) : '', help: 'Niet van toepassing op de restpot.' },
-        { k: 'goal', label: 'Doelbedrag (optioneel, alleen ter info)', type: 'euro', value: p?.goal ? centsToInput(p.goal) : '' },
     ], v => {
         const isRest = v.isRest === 'on';
-        const item = { id: p?.id ?? crypto.randomUUID(), name: v.name.trim(), isRest, monthly: isRest ? 0 : money(v.monthly, 'Vast bedrag'), goal: v.goal ? money(v.goal, 'Doelbedrag') || undefined : undefined };
+        const item = { id: p?.id ?? crypto.randomUUID(), name: v.name.trim(), isRest, monthly: isRest ? 0 : money(v.monthly, 'Vast bedrag') };
         if (!item.name)
             return 'Geef het potje een naam.';
         let pots = p ? s.pots.map(x => (x.id === p.id ? item : x)) : [...s.pots, item];
