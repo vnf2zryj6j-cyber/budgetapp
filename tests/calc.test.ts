@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { migrate } from '../src/defaults.ts';
 import { computePlan, computeCalendar, upcoming, monthlyEquivalent, parseEuro, occurrences, type State } from '../src/calc.ts';
 
 const base = (): State => ({
@@ -10,8 +11,7 @@ const base = (): State => ({
   expenses: [{ id: 'e1', name: 'Hypotheek', amount: 300000, freq: 'month', startDate: '2026-01-01', categoryId: 'wonen', active: true }],
   budgets: [{ id: 'b1', name: 'Boodschappen', amount: 90000, color: '#000' }],
   pots: [
-    { id: 'p1', name: 'Vakantie', monthly: 20000, isRest: false },
-    { id: 'p2', name: 'Buffer', monthly: 0, isRest: true },
+    { id: 'p1', name: 'Vakantie', monthly: 20000 },
   ],
   extras: [],
 });
@@ -26,9 +26,22 @@ test('Rekenvoorbeeld uit het plan: partner 1 overboeking, Coen vult aan en spaar
   assert.equal(p.shortage, 0);
 });
 
-test('Spaarpotjes: eerst vaste bedragen, de rest naar de restpot', () => {
-  const p = computePlan(base());
-  assert.deepEqual(p.potAllocation, [{ potId: 'p1', amount: 20000 }, { potId: 'p2', amount: 120000 }]);
+test('Spaarpotjes: elk potje zijn bedrag, de rest automatisch naar Vrij sparen', () => {
+  const s = base();
+  s.pots.push({ id: 'p3', name: 'Badkamer', monthly: 30000 });
+  const p = computePlan(s);
+  assert.deepEqual(p.potAllocation, [{ potId: 'p1', amount: 20000 }, { potId: 'p3', amount: 30000 }]);
+  assert.equal(p.vrijSparen, 140000 - 20000 - 30000);
+});
+
+test('Oude gegevens met restpot worden omgezet naar Vrij sparen', () => {
+  const s = base() as any;
+  s.pots.push({ id: 'r', name: 'Buffer', monthly: 0, isRest: true }, { id: 'g', name: 'Auto', monthly: 5000, goal: 100000 });
+  s.extras.push({ id: 'x', name: 'Teruggave', amount: 1, freq: 'once', date: '2027-01-01', potId: 'r' });
+  const m = migrate(s);
+  assert.deepEqual(m.pots.map(p => p.id), ['p1', 'g']);
+  assert.equal((m.pots[1] as any).goal, undefined);
+  assert.equal(m.extras[0].potId, '__vrij');
 });
 
 test('Frequenties worden juist omgerekend naar een maandbedrag', () => {
@@ -69,6 +82,7 @@ test('Vaste potbedragen hoger dan beschikbaar: waarschuwing', () => {
   s.pots[0].monthly = 200000;
   const p = computePlan(s);
   assert.equal(p.potShortage, 60000);
+  assert.equal(p.vrijSparen, 0);
 });
 
 test('Uitgeschakelde en eenmalige posten tellen niet mee in de maandbegroting', () => {

@@ -1,7 +1,7 @@
 // Schermen van de app. Bewust zonder framework: één bestand, makkelijk te onderhouden.
-import { computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, upcoming, payday, parseEuro, euro, euro0, FREQ_LABEL, } from './calc.js';
+import { computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, upcoming, payday, VRIJ, parseEuro, euro, euro0, FREQ_LABEL, } from './calc.js';
 import { Session, loadVault, restoreVault, wipe } from './store.js';
-import { defaultState, PALETTE } from './defaults.js';
+import { defaultState, migrate, PALETTE } from './defaults.js';
 const LOPENDE = '__lopende';
 let state = null;
 let session = null;
@@ -85,7 +85,7 @@ async function handlePin(pin) {
     try {
         const r = await Session.unlock(pin, v);
         session = r.session;
-        state = r.state;
+        state = migrate(r.state);
         failed = 0;
         lockMsg = '';
         render();
@@ -173,10 +173,10 @@ const INFO = {
     donut: ['Vaste lasten per maand', 'Alle actieve terugkerende lasten omgerekend naar een maandbedrag. Een jaarpost van €1.200 telt als €100. Eenmalige lasten tellen niet mee.'],
     lopende: ['Lopende rekening per maand', 'Wat er elke maand op de lopende nodig is: vaste lasten (gemiddeld) + budgetten. Extra inkomsten die op de lopende binnenkomen en meetellen, gaan daar vanaf. De rest komt uit jullie salarissen.'],
     komend: ['Komende 30 dagen', 'Wat er op de lopende afgaat en binnenkomt: vaste lasten, jullie overboekingen op de loondag en extra inkomsten. Budgetten (boodschappen e.d.) staan hier niet in. Het bedrag van een overboeking is wat de app nu adviseert, inclusief een eventuele saldo-correctie.'],
-    overboekingen: ['Overboekingen', 'Je partner maakt alles na het zakgeld in één keer over naar de lopende. Jij vult de lopende aan tot het nodige bedrag en maakt de rest over naar de spaarrekening. Een saldo-correctie geldt eenmalig voor de komende overboeking.'],
+    overboekingen: ['Betaalopdrachten', 'Dit zijn de vaste maandelijkse overboekingen die je in je bank-app instelt, op de loondag. Je partner maakt alles na het zakgeld over naar de lopende. Jij vult de lopende aan tot het bedrag dat nodig is, maakt per spaarpotje het ingestelde bedrag over, en de rest naar Vrij sparen.<br><br>Pas je lasten, budgetten, salarissen of potjes aan, dan veranderen deze bedragen mee. Een saldo-correctie staat er apart onder: die doe je één keer met de hand.'],
     kalender: ['Jaarkalender', 'De komende 12 maanden. Staven: afschrijvingen per maand (grijs maandelijks, blauw kwartaal/jaar, oranje eenmalig). De groene lijn is wat er voor kwartaal- en jaarposten op de lopende moet blijven staan. Tik op een maand voor de details.'],
     extras: ['Extra inkomsten', 'Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.'],
-    sparen: ['Spaarpotjes', 'Het normale maandbedrag naar sparen, verdeeld over de potjes: vaste potjes krijgen eerst hun bedrag, wat overblijft gaat naar de restpot. Een eenmalige saldo-correctie (meer of minder naar de lopende) verandert de potjes niet; die verreken je met de restpot. De app houdt geen saldo van de potjes bij.'],
+    sparen: ['Spaarpotjes', 'Elk potje krijgt elke maand het bedrag dat je instelt. Wat er daarna overblijft van wat naar spaar kan, gaat automatisch naar Vrij sparen. Past het niet (potjes samen te hoog), dan krijgen de onderste potjes minder en zie je een waarschuwing. De app houdt geen saldo van de potjes bij.'],
 };
 const info = (k) => `<button class="i" data-action="info" data-k="${k}" aria-label="Meer info">i</button>`;
 const shortDate = (d) => new Date(d + 'T12:00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
@@ -243,12 +243,12 @@ function viewOverzicht() {
     const seg = (v, c) => v > 0 ? `<i style="width:${(v / tot) * 100}%;background:${c}"></i>` : '';
     const up = [...upcoming(s, new Date(), 30), ...salaryItems(p)].sort((x, y) => x.date.localeCompare(y.date)).slice(0, 10);
     const potName = (id) => s.pots.find(x => x.id === id)?.name ?? '';
-    const maxPot = Math.max(1, ...p.potAllocation.map(x => x.amount));
     const corr = p.saldoCorrection;
+    const base = p.transfers.topperToLopende - corr;
     return `<header class="dash">
     <div class="brand">€</div>
     <button class="stat" data-action="edit-saldo"><small>Lopende ›</small><b>${s.saldo ? euro0(s.saldo.amount) : '—'}</b></button>
-    <div class="stat"><small>Sparen p/m</small><b>${euro0(p.spaarStructural)}</b></div>
+    <div class="stat"><small>Naar spaar p/m</small><b>${euro0(p.spaarStructural)}</b></div>
     <button class="icon" data-action="go" data-view="instellingen" aria-label="Instellingen">⚙︎</button>
   </header>
   ${heroCard(p)}
@@ -276,24 +276,20 @@ function viewOverzicht() {
   </section>
 
   <section class="card">
-    <h2>Overboekingen ${r_label()} ${info('overboekingen')}</h2>
+    <h2>Betaalopdrachten ${info('overboekingen')}</h2>
     <div class="tf">
-      <div class="who"><span class="av">${esc(a.name.slice(0, 1))}</span>${esc(a.name)}</div>
-      <div class="flow"><span>→ Lopende</span><b>${euro(p.transfers.topperToLopende)}</b></div>
-      ${corr ? `<div class="flow corr"><span>waarvan saldo-correctie</span><span>${corr > 0 ? '+' : '−'} ${euro(Math.abs(corr))}</span></div>` : ''}
-      <div class="flow"><span>→ Spaar</span><b>${euro(p.transfers.topperToSpaar)}</b></div>
+      <div class="who"><span class="av">${esc(a.name.slice(0, 1))}</span>${esc(a.name)}<small class="muted">· de ${payday(a)}e</small></div>
+      <div class="flow"><span>→ Lopende</span><b>${euro(base)}</b></div>
+      ${s.pots.map(x => `<div class="flow"><span>→ ${esc(x.name)}</span><b>${euro(p.potAllocation.find(y => y.potId === x.id)?.amount ?? 0)}</b></div>`).join('')}
+      <div class="flow"><span>→ Vrij sparen</span><b>${euro(p.vrijSparen)}</b></div>
     </div>
     <div class="tf">
-      <div class="who"><span class="av b">${esc(b.name.slice(0, 1))}</span>${esc(b.name)}</div>
+      <div class="who"><span class="av b">${esc(b.name.slice(0, 1))}</span>${esc(b.name)}<small class="muted">· de ${payday(b)}e</small></div>
       <div class="flow"><span>→ Lopende</span><b>${euro(p.transfers.partnerToLopende)}</b></div>
     </div>
+    ${corr ? `<div class="oneoff ${corr > 0 ? 'warn' : 'ok'}"><b>Eenmalig bij het loon van ${shortDate(p.runway.nextPayDate)}</b><br>
+      ${corr > 0 ? `${euro(corr)} extra naar de lopende, ${euro(corr)} minder naar Vrij sparen.` : `${euro(-corr)} minder naar de lopende, ${euro(-corr)} extra naar Vrij sparen.`}</div>` : ''}
     <p class="muted small">Zakgeld ${euro0(s.zakgeld)} p.p. blijft op eigen rekening${p.surplusOnLopende ? ` · ${esc(b.name)} legt ${euro0(p.surplusOnLopende)} extra in` : ''}.</p>
-  </section>
-
-  <section class="card">
-    <h2>Spaarpotjes ${info('sparen')}<span class="right"><b>${euro0(p.spaarStructural)}</b></span></h2>
-    ${p.saldoCorrection ? `<p class="muted small">Volgende overboeking eenmalig ${p.saldoCorrection > 0 ? '−' : '+'} ${euro0(Math.abs(p.saldoCorrection))} door saldo-correctie (verrekenen met de restpot).</p>` : ''}
-    ${p.potAllocation.map(x => `<div class="pbar"><div class="prow"><span>${esc(potName(x.potId))}</span><b>${euro0(x.amount)}</b></div><div class="track"><i style="width:${(x.amount / maxPot) * 100}%"></i></div></div>`).join('')}
   </section>`;
 }
 function salaryItems(p) {
@@ -353,7 +349,7 @@ function itemRow(e) {
 }
 function viewInkomsten() {
     const s = state;
-    const potName = (id) => s.pots.find(x => x.id === id)?.name ?? '—';
+    const potName = (id) => id === VRIJ ? 'Vrij sparen' : s.pots.find(x => x.id === id)?.name ?? 'Vrij sparen';
     const extras = [...s.extras].sort((a, b) => a.date.localeCompare(b.date));
     return header('Inkomsten') + `
   <section class="card list">
@@ -377,8 +373,9 @@ function viewSparen() {
     const alloc = (id) => p.potAllocation.find(x => x.potId === id)?.amount ?? 0;
     return header('Sparen', info('sparen')) + `
   <section class="card list">
-    ${s.pots.map(x => `<button class="item" data-action="edit-pot" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${x.isRest ? 'Restpot' : `Vast ${euro(x.monthly)} p/m`}</small></span><b>${euro(alloc(x.id))}</b></button>`).join('')}
-    <div class="row total"><span>Totaal per maand</span><b>${euro(p.spaarStructural)}</b></div>
+    ${s.pots.map(x => `<button class="item" data-action="edit-pot" data-id="${x.id}"><span class="grow">${esc(x.name)}${alloc(x.id) < x.monthly ? `<small class="danger-text">Past niet: ${euro0(x.monthly)} ingesteld</small>` : ''}</span><b>${euro(alloc(x.id))}</b></button>`).join('')}
+    <div class="item static"><span class="grow"><b>Vrij sparen</b><small>Automatisch: wat overblijft</small></span><b>${euro(p.vrijSparen)}</b></div>
+    <div class="row total"><span>Totaal naar spaar per maand</span><b>${euro(p.spaarStructural)}</b></div>
     ${p.saldoCorrection ? `<div class="row muted"><span>Eenmalige saldo-correctie volgende overboeking</span><span>${p.saldoCorrection > 0 ? '−' : '+'} ${euro(Math.abs(p.saldoCorrection))}</span></div>` : ''}
   </section>
   <button class="fab" data-action="edit-pot" aria-label="Spaarpotje toevoegen">+</button>`;
@@ -513,17 +510,12 @@ function editPot(id) {
     const s = state, p = s.pots.find(x => x.id === id);
     openSheet(p ? 'Spaarpotje' : 'Nieuw spaarpotje', [
         { k: 'name', label: 'Naam', type: 'text', value: p?.name ?? '', required: true },
-        { k: 'isRest', label: 'Dit is de restpot (krijgt wat overblijft)', type: 'check', value: p?.isRest ?? false },
-        { k: 'monthly', label: 'Vast bedrag per maand (€)', type: 'euro', value: p ? centsToInput(p.monthly) : '', help: 'Niet van toepassing op de restpot.' },
+        { k: 'monthly', label: 'Bedrag per maand (€)', type: 'euro', value: p ? centsToInput(p.monthly) : '', help: 'Wat er overblijft na alle potjes gaat automatisch naar Vrij sparen.' },
     ], v => {
-        const isRest = v.isRest === 'on';
-        const item = { id: p?.id ?? crypto.randomUUID(), name: v.name.trim(), isRest, monthly: isRest ? 0 : money(v.monthly, 'Vast bedrag') };
+        const item = { id: p?.id ?? crypto.randomUUID(), name: v.name.trim(), monthly: money(v.monthly, 'Bedrag') };
         if (!item.name)
             return 'Geef het potje een naam.';
-        let pots = p ? s.pots.map(x => (x.id === p.id ? item : x)) : [...s.pots, item];
-        if (isRest)
-            pots = pots.map(x => (x.id === item.id ? x : { ...x, isRest: false }));
-        s.pots = pots;
+        s.pots = p ? s.pots.map(x => (x.id === p.id ? item : x)) : [...s.pots, item];
     }, p ? () => {
         if (s.extras.some(x => x.potId === p.id))
             throw new Error('Er zijn extra inkomsten aan dit potje gekoppeld. Wijzig die eerst.');
@@ -538,14 +530,14 @@ function editExtra(id) {
         { k: 'freq', label: 'Hoe vaak', type: 'select', value: x?.freq ?? 'once', options: freqOptions },
         { k: 'date', label: 'Komt binnen op (eerste datum)', type: 'date', value: x?.date ?? today() },
         { k: 'potId', label: 'Komt binnen op', type: 'select',
-            value: x?.destination === 'lopende' ? LOPENDE : x?.potId ?? s.pots.find(p => p.isRest)?.id ?? s.pots[0]?.id ?? '',
-            options: [[LOPENDE, 'Gezamenlijke lopende rekening'], ...s.pots.map(p => [p.id, `Spaarpotje: ${p.name}`])] },
+            value: x?.destination === 'lopende' ? LOPENDE : x?.potId ?? VRIJ,
+            options: [[LOPENDE, 'Gezamenlijke lopende rekening'], [VRIJ, 'Vrij sparen'], ...s.pots.map(p => [p.id, `Spaarpotje: ${p.name}`])] },
         { k: 'counts', label: 'Meetellen in de maandverdeling', type: 'check', value: x?.counts ?? false,
             help: 'Alleen bij de lopende rekening en terugkerende inkomsten. Aan = jullie hoeven samen minder naar de lopende over te maken (Coen vult minder aan, spaart meer). Uit = het blijft als extra buffer op de lopende staan.' },
         { k: 'note', label: 'Notitie', type: 'text', value: x?.note ?? '' },
     ], v => {
         const onLopende = v.potId === LOPENDE;
-        const fallbackPot = s.pots.find(p => p.isRest)?.id ?? s.pots[0]?.id ?? '';
+        const fallbackPot = VRIJ;
         const item = {
             id: x?.id ?? crypto.randomUUID(), name: v.name.trim(), amount: money(v.amount, 'Bedrag', false), freq: v.freq,
             date: v.date || today(), potId: onLopende ? fallbackPot : v.potId, note: v.note.trim() || undefined,

@@ -195,3 +195,9 @@ input, select { font: inherit; color: var(--text); }
 .info-sheet p { font-size: 15px; line-height: 1.5; }
 .top .i { margin-left: auto; }
 .hrow.solo { justify-content: center; margin-top: 12px; }
+.oneoff { border-radius: 12px; padding: 10px 12px; margin: 0 0 8px; font-size: 14px; }
+.oneoff.warn { background: var(--warn-bg); color: var(--warn); }
+.oneoff.ok { background: #e3f6ee; color: #1d7a55; }
+@media (prefers-color-scheme: dark) { .oneoff.ok { background: #12301f; color: #6fd3a0; } }
+.item.static { cursor: default; }
+.who small { font-weight: 400; }

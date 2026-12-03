@@ -9,6 +9,8 @@ export const FREQ_LABEL = {
     year: 'Per jaar',
     once: 'Eenmalig',
 };
+/** Pseudo-potje: wat overblijft na de vaste potjes. */
+export const VRIJ = '__vrij';
 /** Telt deze extra inkomst mee in de maandverdeling? Alleen terugkerend + op de lopende + aangevinkt. */
 export const countsOnLopende = (x) => x.destination === 'lopende' && !!x.counts && x.freq !== 'once';
 /** Maandbedrag van een terugkerende post. Eenmalig telt niet mee (buiten begroting). */
@@ -56,8 +58,8 @@ export function computePlan(s, today = new Date()) {
     // Potjes verdelen we over het normale maandbedrag: een eenmalige saldo-correctie
     // verandert de afspraken per potje niet (die wordt apart getoond).
     const spaarStructural = Math.max(0, inleg[0] - Math.min(base, inleg[0]));
-    // Spaarpotjes: eerst vaste bedragen, rest naar de restpot.
-    const fixedPots = s.pots.filter(p => !p.isRest);
+    // Spaarpotjes: elk potje zijn vaste bedrag, wat overblijft is 'vrij sparen'.
+    const fixedPots = s.pots;
     const fixedSum = fixedPots.reduce((t, p) => t + p.monthly, 0);
     let available = spaarStructural;
     const potAllocation = [];
@@ -67,9 +69,7 @@ export function computePlan(s, today = new Date()) {
         available -= amt;
     }
     const potShortage = Math.max(0, fixedSum - spaarStructural);
-    const rest = s.pots.find(p => p.isRest);
-    if (rest)
-        potAllocation.push({ potId: rest.id, amount: Math.max(0, available) });
+    const vrijSparen = Math.max(0, available);
     const catMap = new Map();
     for (const e of active) {
         catMap.set(e.categoryId, (catMap.get(e.categoryId) ?? 0) + monthlyEquivalent(e.amount, e.freq));
@@ -80,7 +80,7 @@ export function computePlan(s, today = new Date()) {
     return {
         fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
         transfers: { topperToLopende, topperToSpaar, partnerToLopende },
-        spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, byCategory,
+        spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, vrijSparen, byCategory,
     };
 }
 // ---------- Jaarkalender ----------

@@ -1,8 +1,22 @@
-import type { State } from './calc.ts';
+import { VRIJ, type State } from './calc.ts';
 
 export const PALETTE = ['#2a7de1', '#e8833a', '#2fa37a', '#c2477d', '#7b61d1', '#d4a72c', '#3fa6b8', '#8a8f98', '#b5543c', '#5b8c3a'];
 
 const cat = (id: string, name: string, i: number) => ({ id, name, color: PALETTE[i % PALETTE.length] });
+
+/** Zet oudere opgeslagen gegevens om naar de huidige opbouw. */
+export function migrate(s: State): State {
+  // Restpot vervalt: het restant is nu altijd 'vrij sparen'.
+  const rest = s.pots.filter(p => p.isRest);
+  for (const r of rest) {
+    if (r.monthly === 0) {
+      s.extras = s.extras.map(x => (x.potId === r.id ? { ...x, potId: VRIJ } : x));
+      s.pots = s.pots.filter(p => p.id !== r.id);
+    }
+  }
+  s.pots = s.pots.map(({ isRest, goal, ...p }: any) => p);
+  return s;
+}
 
 export function defaultState(): State {
   return {
@@ -28,7 +42,7 @@ export function defaultState(): State {
       { id: crypto.randomUUID(), name: 'Vrije tijd & uit eten', amount: 0, color: PALETTE[4] },
       { id: crypto.randomUUID(), name: 'Cadeaus', amount: 0, color: PALETTE[5] },
     ],
-    pots: [{ id: crypto.randomUUID(), name: 'Buffer', monthly: 0, isRest: true }],
+    pots: [],
     extras: [],
   };
 }

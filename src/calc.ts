@@ -21,7 +21,10 @@ export interface Expense {
   categoryId: string; note?: string; active: boolean;
 }
 export interface Budget { id: string; name: string; amount: number; color: string }
-export interface Pot { id: string; name: string; monthly: number; isRest: boolean }
+export interface Pot { id: string; name: string; monthly: number; isRest?: boolean /* verouderd */ }
+
+/** Pseudo-potje: wat overblijft na de vaste potjes. */
+export const VRIJ = '__vrij';
 export interface ExtraIncome {
   id: string; name: string; amount: number; freq: Freq;
   date: string; potId: string; note?: string;
@@ -84,6 +87,7 @@ export interface Plan {
   surplusOnLopende: number;  // partner legt meer in dan nodig
   potAllocation: { potId: string; amount: number }[];
   potShortage: number;       // vaste potbedragen hoger dan beschikbaar
+  vrijSparen: number;        // wat overblijft na de vaste potjes (normaal maandbedrag)
   byCategory: { categoryId: string; amount: number }[];
 }
 
@@ -122,8 +126,8 @@ export function computePlan(s: State, today: Date = new Date()): Plan {
   // verandert de afspraken per potje niet (die wordt apart getoond).
   const spaarStructural = Math.max(0, inleg[0] - Math.min(base, inleg[0]));
 
-  // Spaarpotjes: eerst vaste bedragen, rest naar de restpot.
-  const fixedPots = s.pots.filter(p => !p.isRest);
+  // Spaarpotjes: elk potje zijn vaste bedrag, wat overblijft is 'vrij sparen'.
+  const fixedPots = s.pots;
   const fixedSum = fixedPots.reduce((t, p) => t + p.monthly, 0);
   let available = spaarStructural;
   const potAllocation: { potId: string; amount: number }[] = [];
@@ -133,8 +137,7 @@ export function computePlan(s: State, today: Date = new Date()): Plan {
     available -= amt;
   }
   const potShortage = Math.max(0, fixedSum - spaarStructural);
-  const rest = s.pots.find(p => p.isRest);
-  if (rest) potAllocation.push({ potId: rest.id, amount: Math.max(0, available) });
+  const vrijSparen = Math.max(0, available);
 
   const catMap = new Map<string, number>();
   for (const e of active) {
@@ -147,7 +150,7 @@ export function computePlan(s: State, today: Date = new Date()): Plan {
   return {
     fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
     transfers: { topperToLopende, topperToSpaar, partnerToLopende },
-    spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, byCategory,
+    spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, vrijSparen, byCategory,
   };
 }
 
