@@ -1,7 +1,8 @@
 // Schermen van de app. Bewust zonder framework: één bestand, makkelijk te onderhouden.
-import { computePlan, computeCalendar, monthlyEquivalent, parseEuro, euro, euro0, FREQ_LABEL, } from './calc.js';
+import { computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, parseEuro, euro, euro0, FREQ_LABEL, } from './calc.js';
 import { Session, loadVault, restoreVault, wipe } from './store.js';
 import { defaultState, PALETTE } from './defaults.js';
+const LOPENDE = '__lopende';
 let state = null;
 let session = null;
 let view = 'overzicht';
@@ -174,7 +175,7 @@ function viewOverzicht() {
     if (p.potShortage)
         warn.push(`<div class="card warn">De vaste potbedragen zijn ${euro(p.potShortage)} hoger dan er te sparen valt. Niet alle potjes krijgen hun volle bedrag.</div>`);
     if (cal.startBuffer)
-        warn.push(`<div class="card warn"><b>Aanloop: ${euro0(cal.startBuffer)} eenmalig extra op de lopende.</b> De reservering voor kwartaal- en jaarposten is nog niet opgebouwd.</div>`);
+        warn.push(`<div class="card warn"><b>Aanloop: ${euro0(cal.startBuffer)} eenmalig extra op de lopende.</b> De reservering is nog niet opgebouwd: kwartaal- of jaarposten gaan eerder af, of meegetelde extra inkomsten komen later binnen.</div>`);
     const days = s.lastBackup ? (Date.now() - Date.parse(s.lastBackup)) / 86400000 : Infinity;
     if (days > 30)
         warn.push(`<div class="card warn">${s.lastBackup ? `Laatste back-up ${Math.floor(days)} dagen geleden.` : 'Je hebt nog geen back-up gemaakt.'} <button class="btn small" data-action="export">Nu maken</button></div>`);
@@ -201,6 +202,8 @@ function viewOverzicht() {
     <div class="row"><span>Vaste lasten (gemiddeld)</span><span>${euro(p.fixedMonthly)}</span></div>
     <div class="row"><span>Budgetten</span><span>${euro(p.budgetMonthly)}</span></div>
     <div class="row total"><span>Nodig per maand</span><b>${euro(p.needLopende)}</b></div>
+    ${p.extraOnLopende ? `<div class="row"><span>Extra inkomsten op lopende</span><span>− ${euro(p.needLopende - p.needFromSalaries)}</span></div>
+    <div class="row total"><span>Uit salarissen</span><b>${euro(p.needFromSalaries)}</b></div>` : ''}
     <div class="row muted"><span>Hoogste reservering jaarposten</span><span>${euro0(cal.peak)}</span></div>
   </section>
   <section class="card">
@@ -263,11 +266,16 @@ function viewInkomsten() {
     <button class="item" data-action="edit-zakgeld"><span class="grow">Zakgeld per persoon<small>Blijft op ieders eigen rekening</small></span><b>${euro(s.zakgeld)}</b></button>
   </section>
   <section class="card list">
-    <h2>Extra inkomsten <span class="muted right">buiten begroting</span></h2>
-    <p class="muted small">Belastingteruggave, toeslag, vakantiegeld. Telt niet mee in de maandverdeling; je ziet hier naar welk potje het gaat.</p>
-    ${extras.map(x => `<button class="item" data-action="edit-extra" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${FREQ_LABEL[x.freq]} · ${fmtDate(x.date)} · naar ${esc(potName(x.potId))}</small></span><b>${euro(x.amount)}</b></button>`).join('') || '<p class="muted">Nog niets toegevoegd.</p>'}
+    <h2>Extra inkomsten</h2>
+    <p class="muted small">Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.</p>
+    ${extras.map(x => `<button class="item" data-action="edit-extra" data-id="${x.id}"><span class="grow">${esc(x.name)}<small>${FREQ_LABEL[x.freq]} · ${fmtDate(x.date)} · ${destLabel(x, potName)}</small></span><b>${euro(x.amount)}</b></button>`).join('') || '<p class="muted">Nog niets toegevoegd.</p>'}
   </section>
   <button class="btn primary wide" data-action="edit-extra">+ Extra inkomst toevoegen</button>`;
+}
+function destLabel(x, potName) {
+    if (x.destination !== 'lopende')
+        return `naar ${esc(potName(x.potId))}`;
+    return countsOnLopende(x) ? `op lopende · telt mee (${euro(monthlyEquivalent(x.amount, x.freq))} p/m)` : 'op lopende · extra buffer';
 }
 function viewSparen() {
     const s = state, p = computePlan(s);
@@ -290,7 +298,7 @@ function viewKalender() {
   </section>
   ${cal.months.map(m => `<details class="card month"><summary><span class="grow">${m.label}</span>
       <span class="muted">res. ${euro0(m.reservation)}</span><b>${euro0(m.charges + m.onceCharges)}</b></summary>
-      ${m.items.length ? m.items.sort((a, b) => b.amount - a.amount).map(i => `<div class="row"><span>${esc(i.name)}${i.once ? ' <small class="tag">eenmalig</small>' : ''}</span><span>${euro(i.amount)}</span></div>`).join('') : '<p class="muted">Geen afschrijvingen.</p>'}
+      ${m.items.length ? m.items.sort((a, b) => Number(!!b.income) - Number(!!a.income) || b.amount - a.amount).map(i => `<div class="row"><span>${esc(i.name)}${i.income ? ' <small class="tag in">binnen</small>' : ''}${i.once && !i.income ? ' <small class="tag">eenmalig</small>' : ''}</span><span>${i.income ? '+ ' : ''}${euro(i.amount)}</span></div>`).join('') : '<p class="muted">Geen afschrijvingen.</p>'}
     </details>`).join('')}`;
 }
 function viewInstellingen() {
@@ -426,10 +434,20 @@ function editExtra(id) {
         { k: 'amount', label: 'Bedrag (€)', type: 'euro', value: x ? centsToInput(x.amount) : '' },
         { k: 'freq', label: 'Hoe vaak', type: 'select', value: x?.freq ?? 'once', options: freqOptions },
         { k: 'date', label: 'Verwachte (eerste) datum', type: 'date', value: x?.date ?? today() },
-        { k: 'potId', label: 'Naar spaarpotje', type: 'select', value: x?.potId ?? s.pots.find(p => p.isRest)?.id ?? s.pots[0]?.id ?? '', options: s.pots.map(p => [p.id, p.name]) },
+        { k: 'potId', label: 'Komt binnen op', type: 'select',
+            value: x?.destination === 'lopende' ? LOPENDE : x?.potId ?? s.pots.find(p => p.isRest)?.id ?? s.pots[0]?.id ?? '',
+            options: [[LOPENDE, 'Gezamenlijke lopende rekening'], ...s.pots.map(p => [p.id, `Spaarpotje: ${p.name}`])] },
+        { k: 'counts', label: 'Meetellen in de maandverdeling', type: 'check', value: x?.counts ?? false,
+            help: 'Alleen bij de lopende rekening en terugkerende inkomsten. Aan = jullie hoeven samen minder naar de lopende over te maken (Coen vult minder aan, spaart meer). Uit = het blijft als extra buffer op de lopende staan.' },
         { k: 'note', label: 'Notitie', type: 'text', value: x?.note ?? '' },
     ], v => {
-        const item = { id: x?.id ?? crypto.randomUUID(), name: v.name.trim(), amount: money(v.amount, 'Bedrag', false), freq: v.freq, date: v.date || today(), potId: v.potId, note: v.note.trim() || undefined };
+        const onLopende = v.potId === LOPENDE;
+        const fallbackPot = s.pots.find(p => p.isRest)?.id ?? s.pots[0]?.id ?? '';
+        const item = {
+            id: x?.id ?? crypto.randomUUID(), name: v.name.trim(), amount: money(v.amount, 'Bedrag', false), freq: v.freq,
+            date: v.date || today(), potId: onLopende ? fallbackPot : v.potId, note: v.note.trim() || undefined,
+            destination: onLopende ? 'lopende' : 'pot', counts: onLopende && v.counts === 'on',
+        };
         if (!item.name)
             return 'Geef de inkomst een naam.';
         s.extras = x ? s.extras.map(y => (y.id === x.id ? item : y)) : [...s.extras, item];

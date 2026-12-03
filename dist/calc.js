@@ -9,6 +9,8 @@ export const FREQ_LABEL = {
     year: 'Per jaar',
     once: 'Eenmalig',
 };
+/** Telt deze extra inkomst mee in de maandverdeling? Alleen terugkerend + op de lopende + aangevinkt. */
+export const countsOnLopende = (x) => x.destination === 'lopende' && !!x.counts && x.freq !== 'once';
 /** Maandbedrag van een terugkerende post. Eenmalig telt niet mee (buiten begroting). */
 export function monthlyEquivalent(amount, freq) {
     switch (freq) {
@@ -27,12 +29,16 @@ export function computePlan(s) {
     const fixedMonthly = active.reduce((t, e) => t + monthlyEquivalent(e.amount, e.freq), 0);
     const budgetMonthly = s.budgets.reduce((t, b) => t + b.amount, 0);
     const needLopende = ceilEuro(fixedMonthly + budgetMonthly);
+    // Extra inkomsten op de lopende verlagen wat de salarissen moeten aanvullen. Naar beneden
+    // afgerond, zodat de lopende nooit tekortkomt door afronding.
+    const extraOnLopende = s.extras.filter(countsOnLopende).reduce((t, x) => t + monthlyEquivalent(x.amount, x.freq), 0);
+    const needFromSalaries = Math.max(0, needLopende - Math.floor(extraOnLopende / 100) * 100);
     const inleg = [
         Math.max(0, s.people[0].netto - s.zakgeld),
         Math.max(0, s.people[1].netto - s.zakgeld),
     ];
     const partnerToLopende = inleg[1];
-    let topperToLopende = Math.max(0, needLopende - partnerToLopende);
+    let topperToLopende = Math.max(0, needFromSalaries - partnerToLopende);
     let topperToSpaar = inleg[0] - topperToLopende;
     let shortage = 0;
     if (topperToSpaar < 0) {
@@ -40,7 +46,7 @@ export function computePlan(s) {
         topperToLopende = inleg[0];
         topperToSpaar = 0;
     }
-    const surplusOnLopende = Math.max(0, partnerToLopende - needLopende);
+    const surplusOnLopende = Math.max(0, partnerToLopende - needFromSalaries);
     const spaarTotal = topperToSpaar;
     // Spaarpotjes: eerst vaste bedragen, rest naar de restpot.
     const fixedPots = s.pots.filter(p => !p.isRest);
@@ -64,7 +70,7 @@ export function computePlan(s) {
         .map(([categoryId, amount]) => ({ categoryId, amount }))
         .sort((a, b) => b.amount - a.amount);
     return {
-        fixedMonthly, budgetMonthly, needLopende, inleg,
+        fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
         transfers: { topperToLopende, topperToSpaar, partnerToLopende },
         spaarTotal, shortage, surplusOnLopende, potAllocation, potShortage, byCategory,
     };
@@ -125,9 +131,25 @@ export function computeCalendar(s, from) {
     const months = [];
     for (let k = fromKey; k <= toKey; k++) {
         months.push({ key: k, label: `${MONTHS[k % 12]} ${String(Math.floor(k / 12)).slice(2)}`,
-            charges: 0, reservedCharges: 0, onceCharges: 0, reservation: 0, items: [] });
+            charges: 0, reservedCharges: 0, onceCharges: 0, incomeOnLopende: 0, reservation: 0, items: [] });
     }
     let accrual = 0;
+    // Extra inkomsten op de lopende. Telt een niet-maandelijkse inkomst mee in de verdeling,
+    // dan wordt er elke maand al op 'gerekend' terwijl het geld pas later binnenkomt. Dat
+    // verschil loopt via dezelfde reservering, zodat de app ook hier het aanloopbedrag ziet.
+    const receivedReserved = new Array(12).fill(0);
+    for (const x of s.extras.filter(e => e.destination === 'lopende')) {
+        const timed = countsOnLopende(x) && x.freq !== 'month';
+        if (timed)
+            accrual -= monthlyEquivalent(x.amount, x.freq);
+        for (const k of occurrences({ startDate: x.date, freq: x.freq }, fromKey, toKey)) {
+            const m = months[k - fromKey];
+            m.incomeOnLopende += x.amount;
+            if (timed)
+                receivedReserved[k - fromKey] += x.amount;
+            m.items.push({ name: x.name, amount: x.amount, once: x.freq === 'once', income: true });
+        }
+    }
     for (const e of s.expenses.filter(x => x.active)) {
         const reserved = e.freq !== 'month' && e.freq !== 'once';
         if (reserved)
@@ -146,8 +168,8 @@ export function computeCalendar(s, from) {
     }
     let bal = 0, min = 0;
     const raw = [];
-    for (const m of months) {
-        bal += accrual - m.reservedCharges;
+    for (const [i, m] of months.entries()) {
+        bal += accrual - m.reservedCharges + receivedReserved[i];
         raw.push(bal);
         min = Math.min(min, bal);
     }

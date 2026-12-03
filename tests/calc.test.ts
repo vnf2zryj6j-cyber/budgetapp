@@ -95,6 +95,35 @@ test('Kwartaalpost valt in de juiste maanden', () => {
   assert.deepEqual(occ, [2, 5, 8, 11]);
 });
 
+test('Kinderbijslag op de lopende die meetelt: Coen hoeft minder aan te vullen en spaart meer', () => {
+  const s = base();
+  s.extras.push({ id: 'kb', name: 'Kinderbijslag', amount: 30000, freq: 'quarter', date: '2027-01-01', potId: 'p2', destination: 'lopende', counts: true });
+  const p = computePlan(s);
+  assert.equal(p.extraOnLopende, 10000);            // €300 per kwartaal = €100 per maand
+  assert.equal(p.needFromSalaries, 380000);         // €3.900 - €100
+  assert.equal(p.transfers.partnerToLopende, 225000);// partner blijft bij 1 overboeking
+  assert.equal(p.transfers.topperToLopende, 155000); // Coen €100 minder naar lopende
+  assert.equal(p.transfers.topperToSpaar, 150000);   // en €100 meer naar spaar
+});
+
+test('Extra inkomst op de lopende die niet meetelt, of naar een potje gaat: verdeling verandert niet', () => {
+  const s = base();
+  s.extras.push({ id: 'a', name: 'Kinderbijslag', amount: 30000, freq: 'quarter', date: '2027-01-01', potId: 'p2', destination: 'lopende', counts: false });
+  s.extras.push({ id: 'b', name: 'Teruggave', amount: 90000, freq: 'once', date: '2027-05-01', potId: 'p2', destination: 'lopende', counts: true });
+  s.extras.push({ id: 'c', name: 'Vakantiegeld', amount: 200000, freq: 'year', date: '2027-05-25', potId: 'p1' });
+  assert.equal(computePlan(s).transfers.topperToLopende, 165000);
+});
+
+test('Jaarkalender: kinderbijslag per kwartaal die meetelt, vraagt aanloop tot de eerste uitbetaling', () => {
+  const s = base();
+  s.extras.push({ id: 'kb', name: 'Kinderbijslag', amount: 30000, freq: 'quarter', date: '2027-03-01', potId: 'p2', destination: 'lopende', counts: true });
+  const c = computeCalendar(s, new Date(Date.UTC(2027, 0, 1)));
+  // jan -100, feb -200, mrt -300 + 300 = 0 → aanloop €200
+  assert.equal(c.startBuffer, 20000);
+  assert.equal(c.months[2].incomeOnLopende, 30000);
+  assert.equal(c.months[1].reservation, 0);
+});
+
 test('Bedragen invoeren met komma of punt', () => {
   assert.equal(parseEuro('1.234,56'), 123456);
   assert.equal(parseEuro('1234.56'), 123456);

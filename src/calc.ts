@@ -25,7 +25,14 @@ export interface Pot { id: string; name: string; monthly: number; isRest: boolea
 export interface ExtraIncome {
   id: string; name: string; amount: number; freq: Freq;
   date: string; potId: string; note?: string;
+  /** Waar het geld binnenkomt. Ontbreekt = spaarpotje (oude gegevens). */
+  destination?: 'pot' | 'lopende';
+  /** Alleen bij 'lopende': telt mee in de maandverdeling (verlaagt wat er van de salarissen naar de lopende moet). */
+  counts?: boolean;
 }
+
+/** Telt deze extra inkomst mee in de maandverdeling? Alleen terugkerend + op de lopende + aangevinkt. */
+export const countsOnLopende = (x: ExtraIncome) => x.destination === 'lopende' && !!x.counts && x.freq !== 'once';
 export interface State {
   version: 1;
   people: [Person, Person]; // [0] = vult aan (Coen), [1] = doet één overboeking (partner)
@@ -57,6 +64,8 @@ export interface Plan {
   fixedMonthly: number;      // vaste lasten per maand (onafgerond)
   budgetMonthly: number;     // variabele budgetten per maand
   needLopende: number;       // nodig op lopende, naar boven afgerond op hele euro's
+  extraOnLopende: number;    // extra inkomsten die op de lopende binnenkomen en meetellen (per maand)
+  needFromSalaries: number;  // nodig op lopende min die extra inkomsten, afgerond op hele euro's
   inleg: [number, number];
   transfers: {
     topperToLopende: number; // jij: aanvulling lopende
@@ -76,6 +85,10 @@ export function computePlan(s: State): Plan {
   const fixedMonthly = active.reduce((t, e) => t + monthlyEquivalent(e.amount, e.freq), 0);
   const budgetMonthly = s.budgets.reduce((t, b) => t + b.amount, 0);
   const needLopende = ceilEuro(fixedMonthly + budgetMonthly);
+  // Extra inkomsten op de lopende verlagen wat de salarissen moeten aanvullen. Naar beneden
+  // afgerond, zodat de lopende nooit tekortkomt door afronding.
+  const extraOnLopende = s.extras.filter(countsOnLopende).reduce((t, x) => t + monthlyEquivalent(x.amount, x.freq), 0);
+  const needFromSalaries = Math.max(0, needLopende - Math.floor(extraOnLopende / 100) * 100);
 
   const inleg: [number, number] = [
     Math.max(0, s.people[0].netto - s.zakgeld),
@@ -83,7 +96,7 @@ export function computePlan(s: State): Plan {
   ];
 
   const partnerToLopende = inleg[1];
-  let topperToLopende = Math.max(0, needLopende - partnerToLopende);
+  let topperToLopende = Math.max(0, needFromSalaries - partnerToLopende);
   let topperToSpaar = inleg[0] - topperToLopende;
   let shortage = 0;
   if (topperToSpaar < 0) {
@@ -91,7 +104,7 @@ export function computePlan(s: State): Plan {
     topperToLopende = inleg[0];
     topperToSpaar = 0;
   }
-  const surplusOnLopende = Math.max(0, partnerToLopende - needLopende);
+  const surplusOnLopende = Math.max(0, partnerToLopende - needFromSalaries);
   const spaarTotal = topperToSpaar;
 
   // Spaarpotjes: eerst vaste bedragen, rest naar de restpot.
@@ -117,7 +130,7 @@ export function computePlan(s: State): Plan {
     .sort((a, b) => b.amount - a.amount);
 
   return {
-    fixedMonthly, budgetMonthly, needLopende, inleg,
+    fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
     transfers: { topperToLopende, topperToSpaar, partnerToLopende },
     spaarTotal, shortage, surplusOnLopende, potAllocation, potShortage, byCategory,
   };
@@ -168,8 +181,9 @@ export interface CalendarMonth {
   charges: number;        // alle terugkerende afschrijvingen die maand
   reservedCharges: number;// waarvan niet-maandelijks (uit reservering)
   onceCharges: number;    // eenmalige posten (buiten begroting)
+  incomeOnLopende: number;// extra inkomsten die die maand op de lopende binnenkomen
   reservation: number;    // stand reservering op lopende aan het eind van de maand (incl. aanloop)
-  items: { name: string; amount: number; once: boolean }[];
+  items: { name: string; amount: number; once: boolean; income?: boolean }[];
 }
 export interface Calendar { months: CalendarMonth[]; startBuffer: number; peak: number }
 
@@ -186,9 +200,23 @@ export function computeCalendar(s: State, from: Date): Calendar {
   const months: CalendarMonth[] = [];
   for (let k = fromKey; k <= toKey; k++) {
     months.push({ key: k, label: `${MONTHS[k % 12]} ${String(Math.floor(k / 12)).slice(2)}`,
-      charges: 0, reservedCharges: 0, onceCharges: 0, reservation: 0, items: [] });
+      charges: 0, reservedCharges: 0, onceCharges: 0, incomeOnLopende: 0, reservation: 0, items: [] });
   }
   let accrual = 0;
+  // Extra inkomsten op de lopende. Telt een niet-maandelijkse inkomst mee in de verdeling,
+  // dan wordt er elke maand al op 'gerekend' terwijl het geld pas later binnenkomt. Dat
+  // verschil loopt via dezelfde reservering, zodat de app ook hier het aanloopbedrag ziet.
+  const receivedReserved = new Array(12).fill(0);
+  for (const x of s.extras.filter(e => e.destination === 'lopende')) {
+    const timed = countsOnLopende(x) && x.freq !== 'month';
+    if (timed) accrual -= monthlyEquivalent(x.amount, x.freq);
+    for (const k of occurrences({ startDate: x.date, freq: x.freq }, fromKey, toKey)) {
+      const m = months[k - fromKey];
+      m.incomeOnLopende += x.amount;
+      if (timed) receivedReserved[k - fromKey] += x.amount;
+      m.items.push({ name: x.name, amount: x.amount, once: x.freq === 'once', income: true });
+    }
+  }
   for (const e of s.expenses.filter(x => x.active)) {
     const reserved = e.freq !== 'month' && e.freq !== 'once';
     if (reserved) accrual += monthlyEquivalent(e.amount, e.freq);
@@ -204,8 +232,8 @@ export function computeCalendar(s: State, from: Date): Calendar {
   }
   let bal = 0, min = 0;
   const raw: number[] = [];
-  for (const m of months) {
-    bal += accrual - m.reservedCharges;
+  for (const [i, m] of months.entries()) {
+    bal += accrual - m.reservedCharges + receivedReserved[i];
     raw.push(bal);
     min = Math.min(min, bal);
   }
