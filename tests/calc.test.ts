@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computePlan, computeCalendar, computeRunway, upcoming, monthlyEquivalent, parseEuro, occurrences, type State } from '../src/calc.ts';
+import { computePlan, computeCalendar, upcoming, monthlyEquivalent, parseEuro, occurrences, type State } from '../src/calc.ts';
 
 const base = (): State => ({
   version: 1,
@@ -124,7 +124,8 @@ test('Jaarkalender: kinderbijslag per kwartaal die meetelt, vraagt aanloop tot d
   assert.equal(c.months[1].reservation, 0);
 });
 
-// Saldo: hypotheek €3.000 op de 1e, boodschappen €900/mnd, gemeentebelasting €1.200 per jaar in maart.
+// Saldo-scenario: hypotheek €3.000 op de 1e, boodschappen €900/mnd, gemeentebelasting €1.200 in maart.
+// Loon (en dus overboekingen) op de 25e. Normale overboeking Coen → lopende: €1.750, partner €2.250.
 const withSaldo = (amount: number, date: string) => {
   const s = base();
   s.expenses.push({ id: 'j', name: 'Gemeentebelasting', amount: 120000, freq: 'year', startDate: '2026-03-15', categoryId: 'wonen', active: true });
@@ -133,48 +134,56 @@ const withSaldo = (amount: number, date: string) => {
 };
 const dec15 = new Date(Date.UTC(2026, 11, 15));
 
-test('Saldo: verwacht saldo eind maand = saldo − resterende lasten − resterend budget', () => {
-  const r = computeRunway(withSaldo(150000, '2026-12-15'), dec15);
-  assert.equal(r.applies, true);
-  assert.equal(r.remainingCharges, 0);              // hypotheek is al op de 1e afgegaan
-  assert.equal(r.remainingBudget, 46452);           // €900 × 16/31 dagen
-  assert.equal(r.expectedEnd, 150000 - 46452);
-  // Buffer nodig per 1 januari: jan +100, feb +200, mrt +300 −1.200 → €900
-  assert.equal(r.requiredBuffer, 90000);
-  assert.equal(r.diff, 13500);                      // ruim €135 over (naar beneden afgerond)
-  assert.equal(r.nextMonth, 'januari');
+test('Loon eind van de maand: een laag saldo halverwege is geen probleem als het loon op tijd komt', () => {
+  // €600 op 15 dec: tot de 25e gaat er ~€290 aan budget af, dan komt het loon binnen.
+  const p = computePlan(withSaldo(60000, '2026-12-15'), dec15);
+  assert.equal(p.runway.applies, true);
+  assert.equal(p.runway.nowNeeded, 0);
+  assert.equal(p.runway.nextPayDate, '2026-12-25');
+  assert.ok(p.runway.lowest >= 0, 'de lopende komt nooit onder nul');
 });
 
-test('Saldo met overschot: Coen maakt minder naar de lopende en meer naar spaar', () => {
-  const p = computePlan(withSaldo(150000, '2026-12-15'), dec15);
-  // normaal €1.650 + €100 (gemeentebelasting p/m) = €1.750 naar lopende; nu €135 minder
-  assert.equal(p.transfers.topperToLopende, 175000 - 13500);
-  assert.equal(p.saldoCorrection, -13500);
-  assert.equal(p.transfers.partnerToLopende, 225000); // partner verandert nooit
+test('Saldo te laag om tot het loon te komen: nu bijboeken', () => {
+  const p = computePlan(withSaldo(10000, '2026-12-15'), dec15);
+  // 16 t/m 24 dec = 9 dagen budget (900/31 × 9 ≈ €261) bij €100 saldo → €162 tekort vóór de 25e
+  assert.equal(p.runway.nowNeeded, 16200);
+  assert.ok(p.runway.lowest >= 0);
 });
 
-test('Saldo met tekort: Coen vult eenmalig extra aan', () => {
-  const p = computePlan(withSaldo(50000, '2026-12-15'), dec15);
-  // verwacht eind: 500 − 464,52 = 35,48; nodig 900 → tekort 864,52 → €865
-  assert.equal(p.runway.diff, -86500);
-  assert.equal(p.saldoCorrection, 86500);
-  assert.equal(p.transfers.topperToLopende, 175000 + 86500);
+test('Hoog saldo: overschot gaat bij het volgende loon eenmalig naar sparen', () => {
+  const low = computePlan(withSaldo(100000, '2026-12-15'), dec15);
+  const high = computePlan(withSaldo(150000, '2026-12-15'), dec15);
+  assert.equal(high.runway.correction - low.runway.correction, -50000); // €500 meer saldo = €500 minder overmaken
+  assert.equal(high.transfers.topperToLopende, 175000 + high.runway.correction);
+  assert.equal(high.transfers.topperToSpaar, 305000 - high.transfers.topperToLopende);
+  assert.equal(high.transfers.partnerToLopende, 225000); // partner verandert nooit
+  assert.ok(high.runway.lowest >= 0 && high.runway.lowest < 10000, 'na correctie zakt de stand tot (bijna) de buffer');
 });
 
-test('Saldo van vorige maand telt niet: geen correctie, wel melding', () => {
-  const p = computePlan(withSaldo(150000, '2026-11-20'), dec15);
+test('Overschot groter dan de overboeking: Coen maakt dan niets naar de lopende over, niet negatief', () => {
+  const p = computePlan(withSaldo(900000, '2026-12-15'), dec15);
+  assert.equal(p.transfers.topperToLopende, 0);
+  assert.equal(p.transfers.topperToSpaar, 305000);
+});
+
+test('Minimale buffer wordt gerespecteerd', () => {
+  const s = withSaldo(300000, '2026-12-15');
+  s.minBuffer = 50000;
+  const p = computePlan(s, dec15);
+  assert.ok(p.runway.lowest >= 50000);
+});
+
+test('Saldo ouder dan een maand telt niet: geen correctie', () => {
+  const p = computePlan(withSaldo(150000, '2026-10-20'), dec15);
   assert.equal(p.runway.applies, false);
   assert.equal(p.saldoCorrection, 0);
 });
 
-test('Saldo: lasten en inkomsten die nog komen deze maand tellen mee', () => {
-  const s = withSaldo(400000, '2026-12-10');
-  s.expenses.push({ id: 'z', name: 'Zorg', amount: 30000, freq: 'month', startDate: '2026-01-25', categoryId: 'wonen', active: true });
-  s.extras.push({ id: 'kb', name: 'Kinderbijslag', amount: 30000, freq: 'quarter', date: '2026-12-20', potId: 'p2', destination: 'lopende', counts: false });
-  const r = computeRunway(s, dec15);
-  assert.equal(r.refDate, '2026-12-10');
-  assert.equal(r.remainingCharges, 30000);
-  assert.equal(r.incoming, 30000);
+test('Loondag 31 valt in korte maanden op de laatste dag', () => {
+  const s = withSaldo(500000, '2027-02-10');
+  s.people[0].payday = 31;
+  const p = computePlan(s, new Date(Date.UTC(2027, 1, 10)));
+  assert.equal(p.runway.nextPayDate, '2027-02-28');
 });
 
 test('Komende afschrijvingen: gesorteerd op datum, met inkomsten', () => {

@@ -194,3 +194,4 @@ input, select { font: inherit; color: var(--text); }
 .fab:active { transform: scale(.94); }
 .info-sheet p { font-size: 15px; line-height: 1.5; }
 .top .i { margin-left: auto; }
+.hrow.solo { justify-content: center; margin-top: 12px; }

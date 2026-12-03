@@ -41,8 +41,8 @@ export function computePlan(s, today = new Date()) {
     const base = Math.max(0, needFromSalaries - partnerToLopende);
     // Saldo-correctie: staat er (verwacht) meer of minder op de lopende dan de buffer die nodig is,
     // dan past Coen zijn overboeking naar de lopende eenmalig aan. Partner blijft altijd gelijk.
-    const runway = computeRunway(s, today);
-    let topperToLopende = runway.applies ? Math.max(0, needFromSalaries - partnerToLopende - runway.diff) : base;
+    const runway = computeRunway(s, today, { coen: base, partner: partnerToLopende });
+    let topperToLopende = runway.applies ? Math.max(0, base + runway.correction) : base;
     const saldoCorrection = topperToLopende - base;
     let topperToSpaar = inleg[0] - topperToLopende;
     let shortage = 0;
@@ -173,47 +173,97 @@ export function computeCalendar(s, from) {
     months.forEach((m, i) => { m.reservation = raw[i] + startBuffer; peak = Math.max(peak, m.reservation); });
     return { months, startBuffer, peak: ceilEuro(peak) };
 }
-const MONTH_FULL = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
+const DAY = 86400000;
 const utcDay = (d) => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+const iso = (d) => d.toISOString().slice(0, 10);
+const daysIn = (d) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+/** Loondag in de maand van `d` (dag 31 wordt de laatste dag van korte maanden). */
+const payDateIn = (d, day) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), Math.min(day, daysIn(d))));
+export const payday = (p) => p.payday ?? 25;
 /**
- * Wat er aan het eind van deze maand op de lopende staat, en wat er nodig is als buffer
- * voor de kwartaal- en jaarposten van de 12 maanden daarna (+ de minimale vrije buffer).
- * Overboekingen voor volgende maand zitten hier niet in: die vullen de maandlasten aan.
+ * Rekent de lopende rekening dag voor dag door, 12 maanden vooruit, vanaf het saldo:
+ * + overboekingen op de loondagen, + extra inkomsten op de lopende,
+ * − vaste lasten op hun datum, − budgetten verspreid over de dagen.
+ * Eenmalige lasten tellen niet mee (die worden vanaf spaar bijgeboekt).
  */
-export function computeRunway(s, now = new Date()) {
+export function computeRunway(s, now, transfers) {
     const today = utcDay(now);
-    const y = today.getUTCFullYear(), m = today.getUTCMonth();
-    const endOfMonth = new Date(Date.UTC(y, m + 1, 0));
-    const daysInMonth = endOfMonth.getUTCDate();
     const saldoDate = s.saldo ? parseDate(s.saldo.date) : null;
-    const applies = !!saldoDate && saldoDate.getUTCFullYear() === y && saldoDate.getUTCMonth() === m && saldoDate <= today;
+    const applies = !!saldoDate && saldoDate <= today && today.getTime() - saldoDate.getTime() <= 31 * DAY;
     const ref = applies ? saldoDate : today;
-    const after = new Date(ref.getTime() + 86400000); // afschrijvingen op de saldodag zijn al verwerkt
-    let remainingCharges = 0;
+    const start = new Date(ref.getTime() + DAY); // de saldodag zelf is al verwerkt
+    const N = 366;
+    const end = new Date(start.getTime() + (N - 1) * DAY);
+    const delta = new Array(N).fill(0);
+    const idx = (d) => Math.round((d.getTime() - start.getTime()) / DAY);
     for (const e of s.expenses) {
         if (!e.active || e.freq === 'once')
             continue;
-        remainingCharges += occurrenceDates(e, after, endOfMonth).length * e.amount;
+        for (const d of occurrenceDates(e, start, end))
+            delta[idx(d)] -= e.amount;
     }
-    let incoming = 0;
     for (const x of s.extras) {
         if (x.destination !== 'lopende')
             continue;
-        incoming += occurrenceDates({ startDate: x.date, freq: x.freq }, after, endOfMonth).length * x.amount;
+        for (const d of occurrenceDates({ startDate: x.date, freq: x.freq }, start, end))
+            delta[idx(d)] += x.amount;
     }
-    const daysLeft = daysInMonth - ref.getUTCDate();
-    const budgetMonthly = s.budgets.reduce((t, b) => t + b.amount, 0);
-    const remainingBudget = Math.round((budgetMonthly * daysLeft) / daysInMonth);
+    const budget = s.budgets.reduce((t, b) => t + b.amount, 0);
+    for (let i = 0; i < N; i++)
+        delta[i] -= budget / daysIn(new Date(start.getTime() + i * DAY));
+    // Loondagen
+    const coenPays = [];
+    for (let m = 0; m <= 13; m++) {
+        const monthDate = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + m, 1));
+        const pc = payDateIn(monthDate, payday(s.people[0])), pp = payDateIn(monthDate, payday(s.people[1]));
+        if (pc >= start && pc <= end) {
+            delta[idx(pc)] += transfers.coen;
+            coenPays.push(idx(pc));
+        }
+        if (pp >= start && pp <= end)
+            delta[idx(pp)] += transfers.partner;
+    }
+    const payIdx = coenPays[0] ?? N;
     const saldo = s.saldo?.amount ?? 0;
-    const expectedEnd = saldo - remainingCharges - remainingBudget + incoming;
-    const next = new Date(Date.UTC(y, m + 1, 1));
-    const requiredBuffer = computeCalendar(s, next).startBuffer + (s.minBuffer ?? 0);
-    const rawDiff = expectedEnd - requiredBuffer;
-    const diff = rawDiff >= 0 ? Math.floor(rawDiff / 100) * 100 : -ceilEuro(-rawDiff);
+    const bal = [];
+    let b = saldo;
+    for (let i = 0; i < N; i++) {
+        b += delta[i];
+        bal.push(b);
+    }
+    const buffer = s.minBuffer ?? 0;
+    let minBefore = Infinity, minBeforeI = 0;
+    for (let i = 0; i < payIdx; i++)
+        if (bal[i] < minBefore) {
+            minBefore = bal[i];
+            minBeforeI = i;
+        }
+    const nowNeeded = minBefore < buffer ? ceilEuro(buffer - minBefore) : 0;
+    let minAfter = Infinity, minAfterI = payIdx;
+    for (let i = payIdx; i < N; i++)
+        if (bal[i] < minAfter) {
+            minAfter = bal[i];
+            minAfterI = i;
+        }
+    let correction = 0;
+    if (minAfter !== Infinity) {
+        const raw = buffer - (minAfter + nowNeeded);
+        correction = raw > 0 ? ceilEuro(raw) : -Math.floor(-raw / 100) * 100;
+        correction = Math.max(correction, -transfers.coen);
+    }
+    let lowest = Infinity, lowestI = 0;
+    for (let i = 0; i < N; i++) {
+        const v = bal[i] + nowNeeded + (i >= payIdx ? correction : 0);
+        if (v < lowest) {
+            lowest = v;
+            lowestI = i;
+        }
+    }
+    const at = (i) => iso(new Date(start.getTime() + i * DAY));
     return {
-        hasSaldo: !!s.saldo, applies, refDate: ref.toISOString().slice(0, 10), saldo,
-        remainingCharges, remainingBudget, incoming, expectedEnd, requiredBuffer, diff,
-        nextMonth: MONTH_FULL[next.getUTCMonth()], daysLeft,
+        hasSaldo: !!s.saldo, applies, refDate: iso(ref), saldo,
+        nextPayDate: at(Math.min(payIdx, N - 1)), nowNeeded, nowBy: at(minBeforeI),
+        correction: applies ? correction : 0, lowest: Math.round(lowest), lowestDate: at(lowestI), buffer,
     };
 }
 /** Komende afschrijvingen en inkomsten op de lopende in de komende `days` dagen. */
