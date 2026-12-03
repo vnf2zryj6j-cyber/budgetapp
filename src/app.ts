@@ -200,11 +200,11 @@ function viewOverzicht(): string {
   const s = state!, p = computePlan(s), [a, b] = s.people;
   const chips: string[] = [];
   if (!a.netto && !b.netto) chips.push(`<button class="chip info" data-action="go" data-view="inkomsten">Vul jullie salarissen in ›</button>`);
-  if (p.shortage) chips.push(`<div class="chip danger">Tekort ${euro0(p.shortage)} per maand</div>`);
-  if (p.potShortage) chips.push(`<div class="chip warn">Potjes ${euro0(p.potShortage)} te hoog</div>`);
+  if (p.shortage) chips.push(`<button class="chip danger" data-action="explain" data-k="shortage">Tekort ${euro0(p.shortage)} per maand ›</button>`);
+  if (p.potShortage) chips.push(`<button class="chip warn" data-action="explain" data-k="pots">Potjes ${euro0(p.potShortage)} te hoog ›</button>`);
   const days = s.lastBackup ? (Date.now() - Date.parse(s.lastBackup)) / 86400000 : Infinity;
   if (days > 30) chips.push(`<button class="chip warn" data-action="export">${s.lastBackup ? 'Back-up verouderd' : 'Nog geen back-up'} · nu maken</button>`);
-  if (new Date().getMonth() === 11) chips.push(`<div class="chip info">December: prijzen volgend jaar checken</div>`);
+  if (new Date().getMonth() === 11) chips.push(`<button class="chip info" data-action="explain" data-k="december">December: prijzen volgend jaar checken ›</button>`);
 
   const legend = p.byCategory.map(c => `<li><i class="sw" style="background:${catOf(c.categoryId).color}"></i><span class="grow">${esc(catOf(c.categoryId).name)}</span><b>${euro0(c.amount)}</b></li>`).join('');
 
@@ -568,10 +568,63 @@ function editMinBuffer() {
 
 function openInfo(k: string) {
   const [title, body] = INFO[k] ?? ['Info', ''];
+  showSheetHtml(title, `<p>${body}</p>`);
+}
+
+function showSheetHtml(title: string, html: string) {
   sheetEl.innerHTML = `<div class="backdrop" data-action="close"></div>
-  <div class="sheet-body info-sheet"><div class="sheet-head"><span></span><h2>${title}</h2><button type="button" class="btn link strong" data-action="close">Sluit</button></div><p>${body}</p></div>`;
+  <div class="sheet-body info-sheet"><div class="sheet-head"><span></span><h2>${title}</h2><button type="button" class="btn link strong" data-action="close">Sluit</button></div>${html}</div>`;
   sheetEl.classList.add('open');
 }
+
+/** Uitleg bij een melding: wat is er aan de hand, hoe is het berekend en waar zit het in. */
+function explain(k: string) {
+  const s = state!, p = computePlan(s), [a, b] = s.people;
+  const line = (l: string, v: string, cls = '') => `<div class="row ${cls}"><span>${l}</span><span>${v}</span></div>`;
+  if (k === 'shortage') {
+    const extra = p.needLopende - p.needFromSalaries;
+    const top = s.expenses.filter(e => e.active && e.freq !== 'once')
+      .map(e => ({ e, m: monthlyEquivalent(e.amount, e.freq) })).sort((x, y) => y.m - x.m).slice(0, 6);
+    // Mogelijke invoerfouten: een maandelijkse post die erg hoog is t.o.v. het inkomen, of netto niet ingevuld.
+    const income = a.netto + b.netto;
+    const suspects = s.expenses.filter(e => e.active && e.freq === 'month' && income > 0 && e.amount > income * 0.25 && !/hypotheek|huur/i.test(e.name));
+    const tips: string[] = [];
+    if (!a.netto || !b.netto) tips.push(`Het netto salaris van ${esc(!a.netto ? a.name : b.name)} staat op €0. Vul het in bij Inkomsten.`);
+    for (const e of suspects) tips.push(`<b>${esc(e.name)}</b> staat op ${euro(e.amount)} <i>per maand</i>. Is dat misschien een kwartaal- of jaarbedrag?`);
+    const weekly = s.expenses.filter(e => e.active && (e.freq === 'week' || e.freq === '4week'));
+    for (const e of weekly) tips.push(`<b>${esc(e.name)}</b> staat op ${FREQ_LABEL[e.freq].toLowerCase()} (${euro(monthlyEquivalent(e.amount, e.freq))} p/m). Klopt die frequentie?`);
+    showSheetHtml('Tekort per maand', `
+      <p>Wat de lopende elke maand nodig heeft is meer dan wat jullie samen na het zakgeld inleggen.</p>
+      <div class="card calc">
+        ${line('Vaste lasten (gemiddeld p/m)', euro(p.fixedMonthly))}
+        ${line('Budgetten', euro(p.budgetMonthly))}
+        ${extra ? line('Extra inkomsten op lopende', '− ' + euro(extra)) : ''}
+        ${line('<b>Nodig uit salarissen</b>', '<b>' + euro(p.needFromSalaries) + '</b>', 'total')}
+        ${line(`${esc(a.name)}: ${euro0(a.netto)} − zakgeld ${euro0(s.zakgeld)}`, euro(p.inleg[0]))}
+        ${line(`${esc(b.name)}: ${euro0(b.netto)} − zakgeld ${euro0(s.zakgeld)}`, euro(p.inleg[1]))}
+        ${line('<b>Samen beschikbaar</b>', '<b>' + euro(p.inleg[0] + p.inleg[1]) + '</b>', 'total')}
+        ${line('<b>Tekort</b>', '<b>' + euro(p.shortage) + '</b>', 'total danger-text')}
+      </div>
+      ${tips.length ? `<h3>Controleer dit eerst</h3><ul class="tips">${tips.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}
+      <h3>Grootste vaste lasten (per maand)</h3>
+      <div class="card calc">${top.map(({ e, m }) => `<button class="row link" data-action="edit-expense" data-id="${e.id}"><span>${esc(e.name)}<small class="muted"> · ${FREQ_LABEL[e.freq].toLowerCase()} ${e.freq !== 'month' ? euro0(e.amount) : ''}</small></span><span>${euro(m)} ›</span></button>`).join('')}</div>
+      <h3>Budgetten</h3>
+      <div class="card calc">${s.budgets.filter(x => x.amount).map(x => `<button class="row link" data-action="edit-budget" data-id="${x.id}"><span>${esc(x.name)}</span><span>${euro(x.amount)} ›</span></button>`).join('') || '<p class="muted small">Geen budgetten.</p>'}</div>
+      <p class="muted small">Tik op een regel om hem aan te passen. Oplossen kan door lasten of budgetten te verlagen, het zakgeld te verlagen, of een fout in bedrag of frequentie te herstellen.</p>`);
+  } else if (k === 'pots') {
+    showSheetHtml('Potjes te hoog', `
+      <p>Jullie spaarpotjes vragen samen meer dan er per maand naar spaar kan. De potjes onderaan de lijst krijgen daardoor minder dan ingesteld.</p>
+      <div class="card calc">
+        ${line('Naar spaar per maand', euro(p.spaarStructural))}
+        ${s.pots.map(x => line(esc(x.name), '− ' + euro(x.monthly))).join('')}
+        ${line('<b>Te kort</b>', '<b>' + euro(p.potShortage) + '</b>', 'total danger-text')}
+      </div>
+      <p class="muted small">Verlaag één of meer potjes bij Sparen, of zorg dat er meer naar spaar gaat (lagere lasten, budgetten of zakgeld).</p>`);
+  } else if (k === 'december') {
+    showSheetHtml('Prijzen volgend jaar', `<p>Veel vaste lasten veranderen per 1 januari: zorgverzekering, energie, gemeentelijke belastingen, abonnementen. Loop je vaste lasten even na en pas de bedragen aan zodra je de nieuwe prijzen weet. De overboekingen rekenen dan vanzelf mee.</p>`);
+  }
+}
+
 
 function editCat(id?: string) {
   const s = state!, c = s.categories.find(x => x.id === id);
@@ -651,6 +704,7 @@ document.addEventListener('click', async ev => {
     case 'edit-saldo': editSaldo(); break;
     case 'edit-minbuffer': editMinBuffer(); break;
     case 'info': openInfo(t.dataset.k!); break;
+    case 'explain': explain(t.dataset.k!); break;
     case 'edit-cat': editCat(id); break;
     case 'change-pin': changePin(); break;
     case 'close': closeSheet(); break;

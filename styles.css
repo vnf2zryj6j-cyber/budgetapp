@@ -201,3 +201,11 @@ input, select { font: inherit; color: var(--text); }
 @media (prefers-color-scheme: dark) { .oneoff.ok { background: #12301f; color: #6fd3a0; } }
 .item.static { cursor: default; }
 .who small { font-weight: 400; }
+.info-sheet h3 { font-size: 15px; margin: 18px 0 6px; }
+.card.calc { padding: 6px 14px; margin-bottom: 8px; }
+.card.calc .row { font-size: 14px; }
+.row.link { width: 100%; text-align: left; border-bottom: 1px solid var(--line); }
+.row.link:last-child { border-bottom: 0; }
+.tips { margin: 0; padding-left: 18px; font-size: 14px; }
+.tips li { margin: 4px 0; }
+button.chip { cursor: pointer; }
