@@ -40,19 +40,19 @@ export function computePlan(s, today = new Date()) {
         Math.max(0, s.people[1].netto - s.zakgeld),
     ];
     const partnerToLopende = inleg[1];
-    const base = Math.max(0, needFromSalaries - partnerToLopende);
-    // Saldo-correctie: staat er (verwacht) meer of minder op de lopende dan de buffer die nodig is,
-    // dan past Coen zijn overboeking naar de lopende eenmalig aan. Partner blijft altijd gelijk.
+    // Structureel tekort: wat de lopende elke maand nodig heeft vs. wat jullie samen inleggen.
+    // (Staat los van een eenmalige saldo-correctie.)
+    const shortage = Math.max(0, needFromSalaries - inleg[0] - inleg[1]);
+    const base = Math.min(inleg[0], Math.max(0, needFromSalaries - partnerToLopende));
+    // Saldo-correctie: staat er (verwacht) meer of minder op de lopende dan nodig, dan past Coen
+    // zijn overboeking naar de lopende eenmalig aan. Partner blijft altijd gelijk.
     const runway = computeRunway(s, today, { coen: base, partner: partnerToLopende });
-    let topperToLopende = runway.applies ? Math.max(0, base + runway.correction) : base;
+    const wanted = runway.applies ? base + runway.correction : base;
+    const topperToLopende = Math.min(inleg[0], Math.max(0, wanted));
     const saldoCorrection = topperToLopende - base;
-    let topperToSpaar = inleg[0] - topperToLopende;
-    let shortage = 0;
-    if (topperToSpaar < 0) {
-        shortage = -topperToSpaar;
-        topperToLopende = inleg[0];
-        topperToSpaar = 0;
-    }
+    // Past de correctie niet in één overboeking? Dan het restant vanaf spaar bijboeken.
+    const correctionRest = Math.max(0, wanted - inleg[0]);
+    const topperToSpaar = inleg[0] - topperToLopende;
     const surplusOnLopende = Math.max(0, partnerToLopende - needFromSalaries);
     const spaarTotal = topperToSpaar;
     // Potjes verdelen we over het normale maandbedrag: een eenmalige saldo-correctie
@@ -80,7 +80,7 @@ export function computePlan(s, today = new Date()) {
     return {
         fixedMonthly, budgetMonthly, needLopende, extraOnLopende, needFromSalaries, inleg,
         transfers: { topperToLopende, topperToSpaar, partnerToLopende },
-        spaarTotal, spaarStructural, shortage, saldoCorrection, runway, surplusOnLopende, potAllocation, potShortage, vrijSparen, byCategory,
+        spaarTotal, spaarStructural, shortage, saldoCorrection, correctionRest, runway, surplusOnLopende, potAllocation, potShortage, vrijSparen, byCategory,
     };
 }
 // ---------- Jaarkalender ----------

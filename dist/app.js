@@ -203,7 +203,9 @@ function heroCard(p) {
             cls = 'orange';
             icon = ICON.warn;
             big = `${euro0(r.correction)} extra bij het loon van ${pay}`;
-            sub = `${coen} maakt dan eenmalig meer naar de lopende over.`;
+            sub = p.correctionRest > 0
+                ? `${coen} maakt ${euro0(p.saldoCorrection)} extra over; de overige ${euro0(p.correctionRest)} boek je bij vanaf spaar.`
+                : `${coen} maakt dan eenmalig meer naar de lopende over.`;
         }
         else {
             cls = 'green';
@@ -288,7 +290,8 @@ function viewOverzicht() {
       <div class="flow"><span>→ Lopende</span><b>${euro(p.transfers.partnerToLopende)}</b></div>
     </div>
     ${corr ? `<div class="oneoff ${corr > 0 ? 'warn' : 'ok'}"><b>Eenmalig bij het loon van ${shortDate(p.runway.nextPayDate)}</b><br>
-      ${corr > 0 ? `${euro(corr)} extra naar de lopende, ${euro(corr)} minder naar Vrij sparen.` : `${euro(-corr)} minder naar de lopende, ${euro(-corr)} extra naar Vrij sparen.`}</div>` : ''}
+      ${corr > 0 ? `${euro(corr)} extra naar de lopende, ${euro(corr)} minder naar Vrij sparen.` : `${euro(-corr)} minder naar de lopende, ${euro(-corr)} extra naar Vrij sparen.`}
+      ${p.correctionRest > 0 ? `<br>Plus ${euro(p.correctionRest)} vanaf de spaarrekening naar de lopende (past niet in één salaris).` : ''}</div>` : ''}
     <p class="muted small">Zakgeld ${euro0(s.zakgeld)} p.p. blijft op eigen rekening${p.surplusOnLopende ? ` · ${esc(b.name)} legt ${euro0(p.surplusOnLopende)} extra in` : ''}.</p>
   </section>`;
 }

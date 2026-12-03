@@ -188,6 +188,23 @@ test('Spaarpotjes blijven gelijk bij een saldo-correctie', () => {
   assert.equal(krap.spaarStructural, normaal.spaarStructural);
 });
 
+test('Regressie: grote saldo-correctie is geen maandelijks tekort (situatie Coen 3 dec)', () => {
+  const s = base();
+  s.people = [{ name: 'Coen', netto: 305320 }, { name: 'Partner', netto: 171860 }];
+  s.zakgeld = 10000;
+  s.expenses = [{ id: 'v', name: 'Vaste lasten', amount: 339127, freq: 'month', startDate: '2026-01-01', categoryId: 'wonen', active: true },
+    { id: 'j', name: 'Jaarpost', amount: 600000, freq: 'year', startDate: '2026-01-05', categoryId: 'wonen', active: true }];
+  s.budgets = [{ id: 'b', name: 'Budget', amount: 120000, color: '#000' }];
+  s.extras = [{ id: 'k', name: 'Kinderbijslag', amount: 67200, freq: 'month', date: '2026-01-01', potId: '__vrij', destination: 'lopende', counts: true }];
+  s.saldo = { amount: 0, date: '2026-12-03' };
+  const p = computePlan(s, new Date(Date.UTC(2026, 11, 3)));
+  assert.equal(p.shortage, 0);                                   // structureel houden jullie over
+  assert.ok(p.inleg[0] + p.inleg[1] - p.needFromSalaries > 0);
+  assert.ok(p.transfers.topperToLopende <= p.inleg[0]);          // nooit meer dan het salaris
+  assert.ok(p.transfers.topperToSpaar >= 0);
+  assert.ok(p.correctionRest > 0, 'restant van de correctie gaat vanaf spaar');
+});
+
 test('Minimale buffer wordt gerespecteerd', () => {
   const s = withSaldo(300000, '2026-12-15');
   s.minBuffer = 50000;
