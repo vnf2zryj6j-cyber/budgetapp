@@ -1,6 +1,6 @@
 // Schermen van de app. Bewust zonder framework: één bestand, makkelijk te onderhouden.
 import {
-  computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, upcoming, payday, VRIJ, parseEuro, euro, euro0, FREQ_LABEL,
+  computePlan, computeCalendar, monthlyEquivalent, countsOnLopende, upcoming, occurrenceDates, payday, VRIJ, parseEuro, euro, euro0, FREQ_LABEL,
   type State, type Freq, type Expense, type Budget, type Pot, type ExtraIncome, type Category,
 } from './calc.ts';
 import { Session, loadVault, restoreVault, wipe } from './store.ts';
@@ -154,7 +154,7 @@ const INFO: Record<string, [string, string]> = {
   aanloop: ['Aanloop', 'De app rekent de lopende dag voor dag door, een jaar vooruit, vanaf het saldo dat je invoert:<br>+ overboekingen op jullie loondagen<br>+ extra inkomsten op de lopende<br>− vaste lasten op hun datum<br>− budgetten, verspreid over de dagen<br><br>De stand mag nooit onder je minimale vrije buffer komen.<br><br><b>Gaat het al mis vóór je volgende loon?</b> Dan zegt de app hoeveel je nu moet bijboeken. <b>Later een tekort?</b> Dan maak jij bij je volgende loon eenmalig meer over. <b>Te veel?</b> Dan gaat dat eenmalig extra naar sparen. Je partner blijft altijd hetzelfde overmaken.<br><br>Afschrijvingen op de dag van je saldo gelden als verwerkt. Eenmalige lasten tellen niet mee: die boek je vanaf spaar bij. Loondagen stel je in bij Inkomsten.'],
   donut: ['Vaste lasten per maand', 'Alle actieve terugkerende lasten omgerekend naar een maandbedrag. Een jaarpost van €1.200 telt als €100. Eenmalige lasten tellen niet mee.'],
   lopende: ['Lopende rekening per maand', 'Wat er elke maand op de lopende nodig is: vaste lasten (gemiddeld) + budgetten. Extra inkomsten die op de lopende binnenkomen en meetellen, gaan daar vanaf. De rest komt uit jullie salarissen.'],
-  komend: ['Komende 30 dagen', 'Wat er op de lopende afgaat en binnenkomt: vaste lasten, jullie overboekingen op de loondag en extra inkomsten. Budgetten (boodschappen e.d.) staan hier niet in. Het bedrag van een overboeking is wat de app nu adviseert, inclusief een eventuele saldo-correctie.'],
+  komend: ['Komende 30 dagen', 'Alles wat er de komende 30 dagen afgaat en binnenkomt: vaste lasten, jullie lonen (met wat ervan naar de lopende gaat) en alle extra inkomsten, ook die naar een spaarpotje gaan. Budgetten (boodschappen e.d.) staan hier niet in, omdat die geen vaste datum hebben.'],
   overboekingen: ['Betaalopdrachten', 'Dit zijn de vaste maandelijkse overboekingen die je in je bank-app instelt, op de loondag. Je partner maakt alles na het zakgeld over naar de lopende. Jij vult de lopende aan tot het bedrag dat nodig is, maakt per spaarpotje het ingestelde bedrag over, en de rest naar Vrij sparen.<br><br>Pas je lasten, budgetten, salarissen of potjes aan, dan veranderen deze bedragen mee. Een saldo-correctie staat er apart onder: die doe je één keer met de hand.'],
   kalender: ['Jaarkalender', 'De komende 12 maanden. Staven: afschrijvingen per maand (grijs maandelijks, blauw kwartaal/jaar, oranje eenmalig). De groene lijn is wat er voor kwartaal- en jaarposten op de lopende moet blijven staan. Tik op een maand voor de details.'],
   extras: ['Extra inkomsten', 'Kinderbijslag, toeslag, teruggave, vakantiegeld. Kies per post of het op een spaarpotje of op de lopende binnenkomt. Alleen terugkerende inkomsten op de lopende die je laat meetellen, veranderen de maandverdeling.'],
@@ -215,7 +215,7 @@ function viewOverzicht(): string {
   const tot = Math.max(1, p.fixedMonthly + p.budgetMonthly);
   const seg = (v: number, c: string) => v > 0 ? `<i style="width:${(v / tot) * 100}%;background:${c}"></i>` : '';
 
-  const up = [...upcoming(s, new Date(), 30), ...salaryItems(p)].sort((x, y) => x.date.localeCompare(y.date)).slice(0, 10);
+  const up: Upcoming[] = [...upcoming(s, new Date(), 30), ...salaryItems(p), ...potIncomeItems()].sort((x, y) => x.date.localeCompare(y.date) || Number(y.income) - Number(x.income));
   const potName = (id: string) => s.pots.find(x => x.id === id)?.name ?? '';
   const corr = p.saldoCorrection;
   const base = p.transfers.topperToLopende - corr;
@@ -243,10 +243,10 @@ function viewOverzicht(): string {
   </section>
 
   <section class="card">
-    <h2>Lopende: komende 30 dagen ${info('komend')}</h2>
+    <h2>Komende 30 dagen ${info('komend')}</h2>
     ${up.length ? up.map(u => `<div class="bill ${u.income ? 'in' : ''}">
       <div class="dbadge"><b>${new Date(u.date + 'T12:00:00').getDate()}</b><small>${shortDate(u.date).split(' ')[1]}</small></div>
-      <span class="grow">${esc(u.name)}${u.once ? ' <small class="tag">eenmalig</small>' : ''}</span>
+      <span class="grow">${esc(u.name)}${u.once ? ' <small class="tag">eenmalig</small>' : ''}${u.sub ? `<small class="muted sub">${u.sub}</small>` : ''}</span>
       <b>${u.income ? '+ ' : ''}${euro(u.amount)}</b></div>`).join('') : '<p class="muted small">Niets in de komende 30 dagen.</p>'}
   </section>
 
@@ -268,20 +268,45 @@ function viewOverzicht(): string {
     <p class="muted small">Zakgeld ${euro0(s.zakgeld)} p.p. blijft op eigen rekening${p.surplusOnLopende ? ` · ${esc(b.name)} legt ${euro0(p.surplusOnLopende)} extra in` : ''}.</p>
   </section>`;
 }
-function salaryItems(p: ReturnType<typeof computePlan>) {
-  const s = state!, out: { date: string; name: string; amount: number; income: boolean; once: boolean }[] = [];
+type Upcoming = { date: string; name: string; amount: number; income: boolean; once: boolean; sub?: string };
+
+/** Loondagen in de komende 30 dagen: netto loon, met wat ervan naar de lopende gaat. */
+function salaryItems(p: ReturnType<typeof computePlan>): Upcoming[] {
+  const s = state!, out: Upcoming[] = [];
   const now = new Date(), today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
   const to = new Date(today.getTime() + 30 * 86400000);
-  const add = (day: number, name: string, amount: number) => {
+  const add = (i: 0 | 1, toLopende: (first: boolean) => number) => {
+    const person = s.people[i];
+    if (!person.netto) return;
+    let first = true;
     for (let m = 0; m <= 1; m++) {
-      const first = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + m, 1));
-      const dim = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
-      const d = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), Math.min(day, dim)));
-      if (d >= today && d <= to && amount > 0) out.push({ date: d.toISOString().slice(0, 10), name, amount, income: true, once: false });
+      const f = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + m, 1));
+      const dim = new Date(Date.UTC(f.getUTCFullYear(), f.getUTCMonth() + 1, 0)).getUTCDate();
+      const d = new Date(Date.UTC(f.getUTCFullYear(), f.getUTCMonth(), Math.min(payday(person), dim)));
+      if (d >= today && d <= to) {
+        out.push({ date: d.toISOString().slice(0, 10), name: `Loon ${person.name}`, amount: person.netto, income: true, once: false,
+          sub: `${euro(toLopende(first))} naar lopende` });
+        first = false;
+      }
     }
   };
-  add(payday(s.people[0]), `Van ${s.people[0].name}`, p.transfers.topperToLopende);
-  add(payday(s.people[1]), `Van ${s.people[1].name}`, p.transfers.partnerToLopende);
+  const base = p.transfers.topperToLopende - p.saldoCorrection;
+  add(0, first => (first ? p.transfers.topperToLopende : base)); // saldo-correctie alleen bij het eerstvolgende loon
+  add(1, () => p.transfers.partnerToLopende);
+  return out;
+}
+
+/** Extra inkomsten die naar een spaarpotje of Vrij sparen gaan (die op de lopende staan al in upcoming()). */
+function potIncomeItems(): Upcoming[] {
+  const s = state!, out: Upcoming[] = [];
+  const now = new Date(), from = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const to = new Date(from.getTime() + 30 * 86400000);
+  for (const x of s.extras.filter(e => e.destination !== 'lopende')) {
+    const pot = x.potId === VRIJ ? 'Vrij sparen' : s.pots.find(p => p.id === x.potId)?.name ?? 'Vrij sparen';
+    for (const d of occurrenceDates({ startDate: x.date, freq: x.freq }, from, to)) {
+      out.push({ date: d.toISOString().slice(0, 10), name: x.name, amount: x.amount, income: true, once: x.freq === 'once', sub: `naar ${esc(pot)}` });
+    }
+  }
   return out;
 }
 const r_label = () => `<small class="muted">volgende maand</small>`;

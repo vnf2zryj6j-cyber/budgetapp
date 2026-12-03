@@ -209,3 +209,4 @@ input, select { font: inherit; color: var(--text); }
 .tips { margin: 0; padding-left: 18px; font-size: 14px; }
 .tips li { margin: 4px 0; }
 button.chip { cursor: pointer; }
+.bill small.sub { display: block; font-size: 12px; }
